@@ -1,0 +1,69 @@
+{
+ "id": "c01-baseline",
+ "title": "Разрешённая публикация и подписка",
+ "hypothesis": "",
+ "note": "",
+ "enclaves": [
+  {
+   "path": "/demo",
+   "profiles": [
+    {
+     "ns": "/",
+     "node": "talker",
+     "rules": [
+      {
+       "kind": "topics",
+       "ops": [
+        "publish"
+       ],
+       "q": "ALLOW",
+       "names": [
+        "/chatter"
+       ]
+      }
+     ]
+    },
+    {
+     "ns": "/",
+     "node": "listener",
+     "rules": [
+      {
+       "kind": "topics",
+       "ops": [
+        "subscribe"
+       ],
+       "q": "ALLOW",
+       "names": [
+        "/chatter"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "id": "talker",
+   "name": "talker",
+   "ns": "/",
+   "pub": [
+    "/chatter"
+   ],
+   "sub": [],
+   "enclave": "/demo",
+   "zenoh_config": "policy"
+  },
+  {
+   "id": "listener",
+   "name": "listener",
+   "ns": "/",
+   "pub": [],
+   "sub": [
+    "/chatter"
+   ],
+   "enclave": "/demo",
+   "zenoh_config": "policy"
+  }
+ ]
+}

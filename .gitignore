@@ -27,3 +27,8 @@ results/
 .idea/
 .vscode/
 .DS_Store
+
+# Сценарии и результаты, которые ждут закрытого раскрытия
+corpus_private/
+results*/
+docker/extra-ca.crt

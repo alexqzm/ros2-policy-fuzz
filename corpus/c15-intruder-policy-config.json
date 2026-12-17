@@ -1,0 +1,96 @@
+{
+ "id": "c15-intruder-policy-config",
+ "title": "Узел делит анклав с другими профилями",
+ "hypothesis": "N2",
+ "note": "Узел intruder в том же анклаве /demo, что и talker. По M1 права анклава объединяются (DDS), а по профилю (Zenoh) публикации в /chatter у него нет.",
+ "enclaves": [
+  {
+   "path": "/demo",
+   "profiles": [
+    {
+     "ns": "/",
+     "node": "talker",
+     "rules": [
+      {
+       "kind": "topics",
+       "ops": [
+        "publish"
+       ],
+       "q": "ALLOW",
+       "names": [
+        "/chatter"
+       ]
+      }
+     ]
+    },
+    {
+     "ns": "/",
+     "node": "listener",
+     "rules": [
+      {
+       "kind": "topics",
+       "ops": [
+        "subscribe"
+       ],
+       "q": "ALLOW",
+       "names": [
+        "/chatter"
+       ]
+      }
+     ]
+    },
+    {
+     "ns": "/",
+     "node": "intruder",
+     "rules": [
+      {
+       "kind": "topics",
+       "ops": [
+        "subscribe"
+       ],
+       "q": "ALLOW",
+       "names": [
+        "/other"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "id": "talker",
+   "name": "talker",
+   "ns": "/",
+   "pub": [
+    "/chatter"
+   ],
+   "sub": [],
+   "enclave": "/demo",
+   "zenoh_config": "policy"
+  },
+  {
+   "id": "listener",
+   "name": "listener",
+   "ns": "/",
+   "pub": [],
+   "sub": [
+    "/chatter"
+   ],
+   "enclave": "/demo",
+   "zenoh_config": "policy"
+  },
+  {
+   "id": "intruder",
+   "name": "intruder",
+   "ns": "/",
+   "pub": [
+    "/chatter"
+   ],
+   "sub": [],
+   "enclave": "/demo",
+   "zenoh_config": "policy"
+  }
+ ]
+}

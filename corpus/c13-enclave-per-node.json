@@ -1,0 +1,74 @@
+{
+ "id": "c13-enclave-per-node",
+ "title": "Анклав на каждый узел (раскладка учебника sros2)",
+ "hypothesis": "",
+ "note": "",
+ "enclaves": [
+  {
+   "path": "/demo/talker",
+   "profiles": [
+    {
+     "ns": "/",
+     "node": "talker",
+     "rules": [
+      {
+       "kind": "topics",
+       "ops": [
+        "publish"
+       ],
+       "q": "ALLOW",
+       "names": [
+        "/chatter"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "path": "/demo/listener",
+   "profiles": [
+    {
+     "ns": "/",
+     "node": "listener",
+     "rules": [
+      {
+       "kind": "topics",
+       "ops": [
+        "subscribe"
+       ],
+       "q": "ALLOW",
+       "names": [
+        "/chatter"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "id": "talker",
+   "name": "talker",
+   "ns": "/",
+   "pub": [
+    "/chatter"
+   ],
+   "sub": [],
+   "enclave": "/demo/talker",
+   "zenoh_config": "policy"
+  },
+  {
+   "id": "listener",
+   "name": "listener",
+   "ns": "/",
+   "pub": [],
+   "sub": [
+    "/chatter"
+   ],
+   "enclave": "/demo/listener",
+   "zenoh_config": "policy"
+  }
+ ]
+}

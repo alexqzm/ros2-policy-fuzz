@@ -1,0 +1,69 @@
+{
+ "id": "c07-question-mark",
+ "title": "Знак вопроса в шаблоне",
+ "hypothesis": "H1",
+ "note": "",
+ "enclaves": [
+  {
+   "path": "/demo",
+   "profiles": [
+    {
+     "ns": "/",
+     "node": "talker",
+     "rules": [
+      {
+       "kind": "topics",
+       "ops": [
+        "publish"
+       ],
+       "q": "ALLOW",
+       "names": [
+        "/cmd?"
+       ]
+      }
+     ]
+    },
+    {
+     "ns": "/",
+     "node": "listener",
+     "rules": [
+      {
+       "kind": "topics",
+       "ops": [
+        "subscribe"
+       ],
+       "q": "ALLOW",
+       "names": [
+        "/cmd1"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "id": "talker",
+   "name": "talker",
+   "ns": "/",
+   "pub": [
+    "/cmd1"
+   ],
+   "sub": [],
+   "enclave": "/demo",
+   "zenoh_config": "policy"
+  },
+  {
+   "id": "listener",
+   "name": "listener",
+   "ns": "/",
+   "pub": [],
+   "sub": [
+    "/cmd1"
+   ],
+   "enclave": "/demo",
+   "zenoh_config": "policy"
+  }
+ ]
+}

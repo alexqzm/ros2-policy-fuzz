@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      e2e:
+        description: "Собрать образ и прогнать корпус на трёх rmw"
+        type: boolean
+        default: false
+
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest
+      - run: python -m pytest -q tests
+
+  e2e:
+    if: github.event_name == 'workflow_dispatch' && inputs.e2e
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/build_image.sh
+      - run: python3 -m rpf.cli run corpus/*.json --out results --jobs 2
+      - run: python3 -m rpf.cli report --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results
+          path: |
+            results/report.json
+            results/summary.md

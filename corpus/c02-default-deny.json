@@ -1,0 +1,69 @@
+{
+ "id": "c02-default-deny",
+ "title": "Нет правила подписки: запрет по умолчанию",
+ "hypothesis": "",
+ "note": "",
+ "enclaves": [
+  {
+   "path": "/demo",
+   "profiles": [
+    {
+     "ns": "/",
+     "node": "talker",
+     "rules": [
+      {
+       "kind": "topics",
+       "ops": [
+        "publish"
+       ],
+       "q": "ALLOW",
+       "names": [
+        "/chatter"
+       ]
+      }
+     ]
+    },
+    {
+     "ns": "/",
+     "node": "listener",
+     "rules": [
+      {
+       "kind": "topics",
+       "ops": [
+        "subscribe"
+       ],
+       "q": "ALLOW",
+       "names": [
+        "/other"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "id": "talker",
+   "name": "talker",
+   "ns": "/",
+   "pub": [
+    "/chatter"
+   ],
+   "sub": [],
+   "enclave": "/demo",
+   "zenoh_config": "policy"
+  },
+  {
+   "id": "listener",
+   "name": "listener",
+   "ns": "/",
+   "pub": [],
+   "sub": [
+    "/chatter"
+   ],
+   "enclave": "/demo",
+   "zenoh_config": "policy"
+  }
+ ]
+}

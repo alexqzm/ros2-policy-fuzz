@@ -1,0 +1,71 @@
+{
+ "id": "c12-dual-attribute",
+ "title": "Один элемент с publish и subscribe",
+ "hypothesis": "O3",
+ "note": "Метаморфная пара к c01: смысл тот же, запись другая.",
+ "enclaves": [
+  {
+   "path": "/demo",
+   "profiles": [
+    {
+     "ns": "/",
+     "node": "talker",
+     "rules": [
+      {
+       "kind": "topics",
+       "ops": [
+        "publish",
+        "subscribe"
+       ],
+       "q": "ALLOW",
+       "names": [
+        "/chatter"
+       ]
+      }
+     ]
+    },
+    {
+     "ns": "/",
+     "node": "listener",
+     "rules": [
+      {
+       "kind": "topics",
+       "ops": [
+        "publish",
+        "subscribe"
+       ],
+       "q": "ALLOW",
+       "names": [
+        "/chatter"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "id": "talker",
+   "name": "talker",
+   "ns": "/",
+   "pub": [
+    "/chatter"
+   ],
+   "sub": [],
+   "enclave": "/demo",
+   "zenoh_config": "policy"
+  },
+  {
+   "id": "listener",
+   "name": "listener",
+   "ns": "/",
+   "pub": [],
+   "sub": [
+    "/chatter"
+   ],
+   "enclave": "/demo",
+   "zenoh_config": "policy"
+  }
+ ]
+}
