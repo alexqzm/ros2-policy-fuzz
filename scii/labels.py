@@ -27,18 +27,21 @@ LEAVES = ["commit_signed", "branch_protect", "code_review",
           "param_baseline", "config_signed", "config_faithful"]
 
 # Deployment scenarios for the configuration domain. config_faithful comes from
-# stage 1 of ros2-policy-fuzz: 1 if the corpus shows no excess permission (D1)
-# and no bypass (D7) for that rmw, 0 otherwise. Without SROS 2 there is no
+# stages 1-2 of ros2-policy-fuzz: 1 if the corpus shows no excess permission (D1),
+# no bypass (D7) and enforced permission validity for that rmw, 0 otherwise. Without SROS 2 there is no
 # policy, so neither leaf can hold.
 RMW = {
     "none":     {"config_signed": (0, "SROS 2 not enabled"),
                  "config_faithful": (None, "no access policy to enforce")},
     "fastdds":  {"config_signed": (1, "permissions.p7s signed by the permissions CA"),
-                 "config_faithful": (1, "ros2-policy-fuzz stage 1: no D1/D7 on the corpus")},
+                 "config_faithful": (1, "ros2-policy-fuzz stages 1-2: no D1/D7, validity enforced (2.14.8, 3.2.6, 3.6.3)")},
+    "fastdds_2147": {"config_signed": (1, "permissions.p7s signed by the permissions CA"),
+                 "config_faithful": (0, "ros2-policy-fuzz stage 2: EXPIRY_LAG, known GHSA-4r2x-mjm7-r285 "
+                                        "(Fast DDS 2.14.7 in jazzy/2026-11-16)")},
     "cyclone":  {"config_signed": (1, "permissions.p7s signed by the permissions CA"),
-                 "config_faithful": (1, "ros2-policy-fuzz stage 1: no D1/D7 on the corpus")},
+                 "config_faithful": (1, "ros2-policy-fuzz stages 1-2: no D1/D7, validity enforced")},
     "zenoh":    {"config_signed": (0, "ACL json5 produced by zenoh_security_tools is not signed"),
-                 "config_faithful": (0, "ros2-policy-fuzz stage 1: divergences of class D1/D7 (details under disclosure)")},
+                 "config_faithful": (0, "ros2-policy-fuzz stages 1-2: divergences (details under disclosure)")},
 }
 
 
