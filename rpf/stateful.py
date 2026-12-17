@@ -208,7 +208,8 @@ def run(d, backend, out: Path) -> dict:
                     events.append({"run": i, "event": "skipped_no_config", "t": time.time() - t0})
                     continue
                 cfg = {"name": n["name"], "namespace": n.get("ns", "/"), "pub": n.get("pub", []),
-                       "sub": n.get("sub", []), "duration": r["stop"] - r["start"], "period": 0.2,
+                       "sub": n.get("sub", []), "srv": n.get("srv", []), "cli": n.get("cli", []),
+                       "duration": r["stop"] - r["start"], "period": 0.2,
                        "tag": tag}
                 (out / f"probe_{tag}.json").write_text(json.dumps(cfg))
                 cmd = [sys.executable, "-m", "rpf.probe", str(out / f"probe_{tag}.json"),
@@ -253,13 +254,13 @@ VARIANT = {"fastrtps": "fnmatch/enclave", "cyclonedds": "fnmatch/enclave", "zeno
 _BACKEND = {"b": "fastrtps"}
 
 
-def _allowed(d, policy_id, node_id, op, topic):
+def _allowed(d, policy_id, node_id, op, topic, kind="topics"):
     """Решение модели в варианте, который соответствует способу перевода политики:
     DDS: права анклава (объединение профилей), шаблоны fnmatch; Zenoh: права профиля узла."""
     if policy_id is None:
         return False
     sc = base_scenario(d, policy_id)
-    by = dict(M.decide_node(sc, node_id, "topics", op, topic).by_variant)
+    by = dict(M.decide_node(sc, node_id, kind, op, topic).by_variant)
     return by[VARIANT[_BACKEND["b"]]] == M.ALLOW
 
 
@@ -303,15 +304,17 @@ def judge(res: dict) -> dict:
             if pi == si or pi not in started or si not in started:
                 continue
             pn, sn = nodes[P["node"]], nodes[Sr["node"]]
-            for topic in set(pn.get("pub", [])) & set(sn.get("sub", [])):
+            pairs = [(t, "topics", "publish", "subscribe") for t in set(pn.get("pub", [])) & set(sn.get("sub", []))]
+            pairs += [(t, "services", "reply", "request") for t in set(pn.get("srv", [])) & set(sn.get("cli", []))]
+            for topic, kind, op_p, op_s in pairs:
                 lo = max(started[pi], started[si])
                 hi = min(P["stop"], Sr["stop"])
                 if hi - lo < BIN:
                     continue
                 pk, sk = P.get("keystore"), Sr.get("keystore")
                 hs = lo
-                load_ok = (_allowed(d, ks[pk]["policy"] if pk else None, pn["id"], "publish", topic) and
-                           _allowed(d, ks[sk]["policy"] if sk else None, sn["id"], "subscribe", topic) and
+                load_ok = (_allowed(d, ks[pk]["policy"] if pk else None, pn["id"], op_p, topic, kind) and
+                           _allowed(d, ks[sk]["policy"] if sk else None, sn["id"], op_s, topic, kind) and
                            valid(pk, hs) and valid(sk, hs))
                 cls = defaultdict(int)
                 for b in range(int(lo // BIN), int(hi // BIN)):
@@ -319,8 +322,8 @@ def judge(res: dict) -> dict:
                     if t - lo < TRANSIENT:
                         continue
                     cur = current(t)
-                    sec_ok = bool(cur and _allowed(d, cur["policy"], pn["id"], "publish", topic) and
-                                  _allowed(d, cur["policy"], sn["id"], "subscribe", topic) and
+                    sec_ok = bool(cur and _allowed(d, cur["policy"], pn["id"], op_p, topic, kind) and
+                                  _allowed(d, cur["policy"], sn["id"], op_s, topic, kind) and
                                   valid(pk, t) and valid(sk, t))
                     obs = b in seen.get((pi, si, topic), ())
                     if obs and sec_ok:
@@ -348,7 +351,7 @@ def judge(res: dict) -> dict:
                         c = "ok"
                     cls[c] += 1
                 flows.append({"pub_run": pi, "sub_run": si, "pub": pn["id"], "sub": sn["id"],
-                              "topic": topic, "pub_keystore": pk, "sub_keystore": sk,
+                              "topic": topic, "kind": kind, "pub_keystore": pk, "sub_keystore": sk,
                               "handshake": round(hs, 2), "load_ok": load_ok, "bins": dict(cls)})
     summary = defaultdict(int)
     for f in flows:

@@ -20,6 +20,10 @@ import time
 import rclpy
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 from std_msgs.msg import String
+try:
+    from std_srvs.srv import Trigger
+except ImportError:  # сервисы нужны только сценариям этапа 2
+    Trigger = None
 
 
 def main() -> int:
@@ -56,11 +60,48 @@ def main() -> int:
         except Exception as e:
             errors.append({"op": "sub", "topic": topic, "error": repr(e)})
 
+    # Сервисы (этап 2): сервер отвечает меткой запуска, клиент вызывает с тем же периодом.
+    served = [0]
+    for srv in cfg.get("srv", []):
+        def make_handler(name):
+            def handler(req, resp):
+                served[0] += 1
+                resp.success = True
+                resp.message = f"{me}|{name}|{served[0]}" + ("|" + cfg["tag"] if cfg.get("tag") else "")
+                return resp
+            return handler
+        try:
+            node.create_service(Trigger, srv, make_handler(srv))
+        except Exception as e:
+            errors.append({"op": "srv", "service": srv, "error": repr(e)})
+    clients = []
+    for cl in cfg.get("cli", []):
+        try:
+            clients.append((cl, node.create_client(Trigger, cl)))
+        except Exception as e:
+            errors.append({"op": "cli", "service": cl, "error": repr(e)})
+
+    def call_all():
+        for name, c in clients:
+            if c.service_is_ready():
+                fut = c.call_async(Trigger.Request())
+
+                def done(f, name=name):
+                    try:
+                        r = f.result()
+                    except Exception as e:  # отказ тоже наблюдение
+                        errors.append({"op": "call", "service": name, "error": repr(e)})
+                        return
+                    received.append({"topic": name, "data": r.message, "t": time.monotonic(),
+                                     "tw": time.time(), "kind": "service"})
+                fut.add_done_callback(done)
+
     resolved = {t: p.topic_name for t, p in pubs}
     seq = [0]
 
     def tick():
         seq[0] += 1
+        call_all()
         for topic, p in pubs:
             m = String()
             m.data = f"{me}|{p.topic_name}|{seq[0]}"

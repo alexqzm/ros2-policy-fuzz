@@ -94,6 +94,8 @@ class Node:
     ns: str = "/"
     pub: list[str] = field(default_factory=list)
     sub: list[str] = field(default_factory=list)
+    srv: list[str] = field(default_factory=list)   # этап 2: сервисы, которые узел предоставляет
+    cli: list[str] = field(default_factory=list)   # этап 2: сервисы, которые узел вызывает
     zenoh_config: str = "policy"  # policy | unrestricted
 
 

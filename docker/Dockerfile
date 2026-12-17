@@ -1,4 +1,5 @@
-# Образ для экспериментов: ROS 2 Jazzy, три rmw с поддержкой безопасности.
+# Образ для экспериментов: ROS 2 (по умолчанию Jazzy), три rmw с поддержкой безопасности.
+# Другие дистрибутивы: scripts/build_image.sh kilted | lyrical (версии ниже по rosdistro).
 #
 # Fast DDS и sros2 берутся из официального образа ros:jazzy-ros-base.
 # Cyclone DDS, rmw_cyclonedds_cpp и rmw_zenoh (с zenoh_security_tools)
@@ -6,7 +7,9 @@
 # где закрыт доступ к packages.ros.org (версии совпадают с бинарными пакетами).
 #
 # Сборка: scripts/build_image.sh (подставляет прокси и CA, если они есть).
-FROM ros:jazzy-ros-base
+ARG ROS_DISTRO=jazzy
+FROM ros:${ROS_DISTRO}-ros-base
+ARG ROS_DISTRO=jazzy
 
 ARG CYCLONEDDS_TAG=0.10.5
 ARG RMW_CYCLONEDDS_TAG=2.2.4
@@ -41,11 +44,11 @@ RUN mkdir src \
  && find src/ament_cmake -mindepth 1 -maxdepth 1 -type d ! -name ament_cmake_vendor_package -exec touch {}/COLCON_IGNORE \; \
  && touch src/rmw_zenoh/test_rmw_zenoh_cpp/COLCON_IGNORE
 
-RUN . /opt/ros/jazzy/setup.sh \
+RUN . /opt/ros/${ROS_DISTRO}/setup.sh \
  && colcon build --merge-install --install-base /opt/rmw \
       --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
                    -DENABLE_SECURITY=ON -DENABLE_SHM=OFF -DBUILD_IDLC=ON \
  && rm -rf build log
 
-RUN echo '. /opt/ros/jazzy/setup.sh && . /opt/rmw/setup.sh' > /etc/profile.d/rpf.sh
+RUN echo ". /opt/ros/${ROS_DISTRO}/setup.sh && . /opt/rmw/setup.sh" > /etc/profile.d/rpf.sh
 WORKDIR /work

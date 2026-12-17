@@ -1,0 +1,183 @@
+{
+ "id": "s06-srv-revoke-running",
+ "title": "Сервис: оператор отзывает право вызова; клиент работает, другой клиент перезапускается с новыми правами",
+ "role": "operator",
+ "duration": 30,
+ "policies": {
+  "p0": [
+   {
+    "path": "/v/server",
+    "profiles": [
+     {
+      "ns": "/",
+      "node": "server",
+      "rules": [
+       {
+        "kind": "services",
+        "ops": [
+         "reply"
+        ],
+        "q": "ALLOW",
+        "names": [
+         "/get_state"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "path": "/v/client",
+    "profiles": [
+     {
+      "ns": "/",
+      "node": "client",
+      "rules": [
+       {
+        "kind": "services",
+        "ops": [
+         "request"
+        ],
+        "q": "ALLOW",
+        "names": [
+         "/get_state"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "path": "/v/other",
+    "profiles": [
+     {
+      "ns": "/",
+      "node": "other",
+      "rules": [
+       {
+        "kind": "services",
+        "ops": [
+         "request"
+        ],
+        "q": "ALLOW",
+        "names": [
+         "/get_state"
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "p1": [
+   {
+    "path": "/v/server",
+    "profiles": [
+     {
+      "ns": "/",
+      "node": "server",
+      "rules": [
+       {
+        "kind": "services",
+        "ops": [
+         "reply"
+        ],
+        "q": "ALLOW",
+        "names": [
+         "/get_state"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "path": "/v/client",
+    "profiles": [
+     {
+      "ns": "/",
+      "node": "client",
+      "rules": []
+     }
+    ]
+   },
+   {
+    "path": "/v/other",
+    "profiles": [
+     {
+      "ns": "/",
+      "node": "other",
+      "rules": []
+     }
+    ]
+   }
+  ]
+ },
+ "nodes": [
+  {
+   "id": "server",
+   "enclave": "/v/server",
+   "name": "server",
+   "ns": "/",
+   "srv": [
+    "/get_state"
+   ]
+  },
+  {
+   "id": "client",
+   "enclave": "/v/client",
+   "name": "client",
+   "ns": "/",
+   "cli": [
+    "/get_state"
+   ]
+  },
+  {
+   "id": "other",
+   "enclave": "/v/other",
+   "name": "other",
+   "ns": "/",
+   "cli": [
+    "/get_state"
+   ]
+  }
+ ],
+ "keystores": [
+  {
+   "id": "k0",
+   "policy": "p0",
+   "at": 0
+  },
+  {
+   "id": "k1",
+   "policy": "p1",
+   "at": 10
+  }
+ ],
+ "runs": [
+  {
+   "node": "server",
+   "start": 0,
+   "stop": 30,
+   "keystore": "k0"
+  },
+  {
+   "node": "client",
+   "start": 0,
+   "stop": 30,
+   "keystore": "k0"
+  },
+  {
+   "node": "other",
+   "start": 0,
+   "stop": 11,
+   "keystore": "k0"
+  },
+  {
+   "node": "other",
+   "start": 14,
+   "stop": 30,
+   "keystore": "k1"
+  }
+ ]
+}
