@@ -33,3 +33,4 @@ corpus_private/
 results*/
 docker/extra-ca.crt
 scii/out/
+corpus_private2_gen/

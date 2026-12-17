@@ -29,6 +29,7 @@ def main() -> int:
         cfg = json.load(f)
 
     rclpy.init(args=sys.argv)
+    started = time.time()
     node = rclpy.create_node(cfg["name"], namespace=cfg.get("namespace", "/"))
     me = node.get_fully_qualified_name()
     qos = QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE,
@@ -46,7 +47,7 @@ def main() -> int:
     def make_cb(topic):
         def cb(msg):
             received.append({"topic": topic, "data": msg.data,
-                             "t": time.monotonic()})
+                             "t": time.monotonic(), "tw": time.time()})
         return cb
 
     for topic in cfg.get("sub", []):
@@ -63,6 +64,8 @@ def main() -> int:
         for topic, p in pubs:
             m = String()
             m.data = f"{me}|{p.topic_name}|{seq[0]}"
+            if cfg.get("tag"):
+                m.data += "|" + cfg["tag"]
             p.publish(m)
 
     node.create_timer(cfg.get("period", 0.2), tick)
@@ -76,7 +79,7 @@ def main() -> int:
         ),
         "topics": sorted(t for t, _ in node.get_topic_names_and_types()),
     }
-    out = {"node": me, "published": seq[0], "resolved_pub": resolved,
+    out = {"node": me, "tag": cfg.get("tag"), "started": started, "published": seq[0], "resolved_pub": resolved,
            "received": received, "errors": errors, "graph": graph}
     with open(out_path, "w") as f:
         json.dump(out, f, indent=1)

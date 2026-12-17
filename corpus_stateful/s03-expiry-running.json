@@ -1,0 +1,173 @@
+{
+ "id": "s03-expiry-running",
+ "title": "\u041f\u0440\u0430\u0432\u0430 \u0434\u0435\u0439\u0441\u0442\u0432\u0443\u044e\u0442 14 \u0441; \u0443\u0437\u043b\u044b \u0440\u0430\u0431\u043e\u0442\u0430\u044e\u0442 \u0434\u043e\u043b\u044c\u0448\u0435",
+ "role": "operator",
+ "duration": 30,
+ "policies": {
+  "p0": [
+   {
+    "path": "/s/talker",
+    "profiles": [
+     {
+      "ns": "/",
+      "node": "talker",
+      "rules": [
+       {
+        "kind": "topics",
+        "q": "ALLOW",
+        "ops": [
+         "publish"
+        ],
+        "names": [
+         "/chatter"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "path": "/s/listener",
+    "profiles": [
+     {
+      "ns": "/",
+      "node": "listener",
+      "rules": [
+       {
+        "kind": "topics",
+        "q": "ALLOW",
+        "ops": [
+         "subscribe"
+        ],
+        "names": [
+         "/chatter"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "path": "/s/observer",
+    "profiles": [
+     {
+      "ns": "/",
+      "node": "observer",
+      "rules": [
+       {
+        "kind": "topics",
+        "q": "ALLOW",
+        "ops": [
+         "subscribe"
+        ],
+        "names": [
+         "/chatter"
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "p1": [
+   {
+    "path": "/s/talker",
+    "profiles": [
+     {
+      "ns": "/",
+      "node": "talker",
+      "rules": [
+       {
+        "kind": "topics",
+        "q": "ALLOW",
+        "ops": [
+         "publish"
+        ],
+        "names": [
+         "/chatter"
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "path": "/s/listener",
+    "profiles": [
+     {
+      "ns": "/",
+      "node": "listener",
+      "rules": []
+     }
+    ]
+   },
+   {
+    "path": "/s/observer",
+    "profiles": [
+     {
+      "ns": "/",
+      "node": "observer",
+      "rules": []
+     }
+    ]
+   }
+  ]
+ },
+ "nodes": [
+  {
+   "id": "talker",
+   "enclave": "/s/talker",
+   "name": "talker",
+   "ns": "/",
+   "pub": [
+    "/chatter"
+   ],
+   "sub": [],
+   "zenoh_config": "policy"
+  },
+  {
+   "id": "listener",
+   "enclave": "/s/listener",
+   "name": "listener",
+   "ns": "/",
+   "pub": [],
+   "sub": [
+    "/chatter"
+   ],
+   "zenoh_config": "policy"
+  },
+  {
+   "id": "observer",
+   "enclave": "/s/observer",
+   "name": "observer",
+   "ns": "/",
+   "pub": [],
+   "sub": [
+    "/chatter"
+   ],
+   "zenoh_config": "policy"
+  }
+ ],
+ "keystores": [
+  {
+   "id": "k0",
+   "policy": "p0",
+   "at": 0,
+   "valid_for": 14
+  }
+ ],
+ "runs": [
+  {
+   "node": "talker",
+   "start": 0,
+   "stop": 30,
+   "keystore": "k0"
+  },
+  {
+   "node": "listener",
+   "start": 0,
+   "stop": 30,
+   "keystore": "k0"
+  }
+ ]
+}
