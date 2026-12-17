@@ -1,0 +1,45 @@
+name: scii-github-api
+
+# Collects branch protection and code review of the upstream repositories of
+# ROS 2 Jazzy through the public GitHub API (see scii/collect/github_api.py).
+# The result is pushed to the branch scii/github-api.
+
+on:
+  workflow_dispatch:
+    inputs:
+      sample:
+        description: "Repositories in the code review sample"
+        default: "100"
+      commits:
+        description: "Commits per repository in the code review sample"
+        default: "5"
+
+permissions:
+  contents: write
+
+jobs:
+  collect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Collect
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 -m scii.collect.github_api scii/data/upstream.jsonl 1794821754 /tmp/github_api.jsonl \
+            --sample "${{ inputs.sample }}" --commits "${{ inputs.commits }}"
+      - name: Push result
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan scii/github-api
+          git rm -rq --cached .
+          cp /tmp/github_api.jsonl github_api.jsonl
+          echo "run ${GITHUB_RUN_ID}, commit ${GITHUB_SHA}" > RUN.txt
+          git add github_api.jsonl RUN.txt
+          git commit -qm "scii: GitHub API data, run ${GITHUB_RUN_ID}"
+          git push -f origin HEAD:refs/heads/scii/github-api
