@@ -32,3 +32,4 @@ results/
 corpus_private/
 results*/
 docker/extra-ca.crt
+scii/out/
