@@ -3,9 +3,9 @@
 Сценарий (JSON):
 
     {
-      "id": "c03-allow-deny-same",
+      "id": "c01-baseline",
       "title": "...",
-      "hypothesis": "H2",
+      "hypothesis": "",
       "enclaves": [
         {"path": "/demo/talker",
          "profiles": [
