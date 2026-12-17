@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# ROS 2 / colcon build output
+build/
+install/
+log/
+
+# Generated security artifacts (test keystores, enclaves, configs)
+keystore/
+*.p7s
+*.pem
+*.key
+/work/
+results/
+
+# Local config
+.env
+*.local.json
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
