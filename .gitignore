@@ -31,6 +31,9 @@ results/
 # Сценарии и результаты, которые ждут закрытого раскрытия
 corpus_private/
 results*/
+# Результаты эксперимента SoK: только DDS, закрытых находок в них нет
+!/sok/results/
+!/sok/results-llm/
 docker/extra-ca.crt
 scii/out/
 corpus_private2_gen/
