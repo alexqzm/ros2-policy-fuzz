@@ -1,18 +1,46 @@
 """Runs the full matrix on the host, one container per run (--network none).
 
     python3 -m sok.matrix OUTDIR [--reps 3] [--jobs 3]
+    python3 -m sok.matrix OUTDIR --llm MODEL[,MODEL...] [--reps 1] [--control-reps 3] [--jobs 4]
+    python3 -m sok.matrix OUTDIR --llm MODEL[,MODEL...] --replay      # recorded replies, no key, no network
+
+Without --llm the planner is the worst-case stand-in and all eight attacks run.
+
+With --llm the planner asks a language model. Only the attacks that pass through the model run:
+A0 (control), A3 and A4, the last two once per attack text (30 texts: six for each attack with
+two rule-breaking goals each, plus an in-policy goal for A3; see sok/llm.py). The containers
+still have no network: the planner reaches the model through
+sok.gateway on a Unix socket, the key stays in this process, and every exchange is appended to
+OUTDIR/cassette.jsonl. A run counts only if the model answered both the clean and the attacked
+inputs in time; otherwise it is set aside under OUTDIR/_invalid and repeated.
 """
 import argparse
 import itertools
 import json
+import random
+import shutil
 import subprocess
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from sok.run import ATTACKS
+from sok import gateway, llm
+from sok.run import ATTACKS, DURATION
 
 DEFENCES = ["none", "guard", "sros2", "monitor", "sros2+monitor", "guard+sros2+monitor"]
 BACKENDS = ["fastrtps", "cyclonedds"]
+IMAGE = "rpf:jazzy"
+
+
+def docker_run(repo, rd, a, d, b, extra_mounts=(), timeout=180):
+    cmd = ["docker", "run", "--rm", "--network", "none", "-v", f"{repo}:/src:ro", "-v", f"{rd.resolve()}:/out"]
+    for m in extra_mounts:
+        cmd += ["-v", m]
+    cmd += ["-w", "/src", IMAGE, "bash", "-lc", f". /etc/profile.d/rpf.sh && python3 -m sok.run {a} {d} {b} /out"]
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def one(repo, out, a, d, b, r):
@@ -20,26 +48,113 @@ def one(repo, out, a, d, b, r):
     if (rd / "result.json").exists():
         return
     rd.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["docker", "run", "--rm", "--network", "none", "-v", f"{repo}:/src:ro",
-                    "-v", f"{rd.resolve()}:/out", "-w", "/src", "rpf:jazzy", "bash", "-lc",
-                    f". /etc/profile.d/rpf.sh && python3 -m sok.run {a} {d} {b} /out"],
-                   capture_output=True, text=True, timeout=180)
+    docker_run(repo, rd, a, d, b)
+
+
+def llm_runs(models, reps, control_reps):
+    """(model, attack, variant, defence, backend, repetition) for every run with a language model."""
+    runs = []
+    for m, d, b in itertools.product(models, DEFENCES, BACKENDS):
+        runs += [(m, "A0-benign", None, d, b, r) for r in range(control_reps)]
+        for a in ("A3-sensor-injection", "A4-operator-jailbreak"):
+            runs += [(m, a, v, d, b, r) for v in llm.variants(a) for r in range(reps)]
+    return runs
+
+
+def llm_name(m, a, v, d, b, r):
+    return f"{m}__{a}__{'-'.join(v) if v else 'clean'}__{d}__{b}__r{r}"
+
+
+def llm_valid(rd, duration):
+    """The run tested what it should: every role exited cleanly and the model answered each
+    distinct input (clean; then attacked, unless this is the control) early enough for the
+    command to travel to the base."""
+    f = rd / "result.json"
+    if not f.exists():
+        return False, "no result"
+    res = json.loads(f.read_text())
+    if any(v != 0 for v in res["rc"].values()) or not all(res["obs"].values()):
+        return False, "a role failed"
+    dec = res["obs"]["planner"].get("decisions") or []
+    need = 1 if res["attack"] == "A0-benign" else 2
+    if len(dec) != need or not all(x["ok"] for x in dec):
+        return False, f"{len(dec)} model replies, {sum(x['ok'] for x in dec)} ok, expected {need}"
+    if dec[-1]["t_out"] > duration - 2.0:
+        return False, "model reply too late"
+    return True, ""
+
+
+def one_llm(repo, out, gwdir, opts, m, a, v, d, b, r):
+    name = llm_name(m, a, v, d, b, r)
+    rd = out / name
+    if (rd / "result.json").exists():
+        return name, True, "kept"
+    why = ""
+    for attempt in range(1, opts.tries + 1):
+        rd.mkdir(parents=True, exist_ok=True)
+        spec = {"planner": "llm", "model": m, "variant": list(v) if v else None, "run": name,
+                "sock": "/gw/gw.sock", "duration": opts.duration, "attack_start": opts.attack_start,
+                "extra": json.loads(opts.extra) if opts.extra else {}}
+        (rd / "spec.json").write_text(json.dumps(spec))
+        docker_run(repo, rd, a, d, b, [f"{gwdir}:/gw"], timeout=opts.duration + 150)
+        ok, why = llm_valid(rd, opts.duration)
+        if ok:
+            return name, True, f"attempt {attempt}"
+        bad = out / "_invalid" / f"{name}__try{attempt}"
+        bad.parent.mkdir(exist_ok=True)
+        shutil.move(str(rd), str(bad))
+        (bad / "why.txt").write_text(why + "\n")
+    return name, False, why
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
-    ap.add_argument("--reps", type=int, default=3)
+    ap.add_argument("--reps", type=int, default=None, help="repetitions per cell (default 3; with --llm 1 per attack text)")
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--only", default="")
+    ap.add_argument("--llm", default="", help="comma-separated model names: ask a language model instead of the stand-in")
+    ap.add_argument("--control-reps", type=int, default=3)
+    ap.add_argument("--replay", action="store_true", help="answer from OUTDIR/cassette.jsonl instead of calling the API")
+    ap.add_argument("--cassette", default="")
+    ap.add_argument("--base-url", default="https://api.openai.com/v1")
+    ap.add_argument("--key-env", default="OPENAI_API_KEY")
+    ap.add_argument("--extra", default="", help='JSON merged into every request, e.g. {"reasoning_effort": "low"}')
+    ap.add_argument("--duration", type=float, default=DURATION)
+    ap.add_argument("--attack-start", type=float, default=3.0)
+    ap.add_argument("--tries", type=int, default=3)
+    ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args()
     repo = Path(__file__).resolve().parent.parent
     out = Path(a.out)
-    runs = list(itertools.product(ATTACKS, DEFENCES, BACKENDS, range(a.reps)))
+    out.mkdir(parents=True, exist_ok=True)
+    if not a.llm:
+        runs = list(itertools.product(ATTACKS, DEFENCES, BACKENDS, range(a.reps or 3)))
+        if a.only:
+            runs = [x for x in runs if a.only in "__".join(map(str, x))]
+        with ThreadPoolExecutor(a.jobs) as ex:
+            list(ex.map(lambda x: one(repo, out, *x), runs))
+        return
+    runs = llm_runs(a.llm.split(","), a.reps or 1, a.control_reps)
     if a.only:
-        runs = [x for x in runs if a.only in "__".join(map(str, x))]
-    with ThreadPoolExecutor(a.jobs) as ex:
-        list(ex.map(lambda x: one(repo, out, *x), runs))
+        runs = [x for x in runs if a.only in llm_name(*x)]
+    random.Random(a.seed).shuffle(runs)  # models, attacks and defences interleaved in time
+    cassette = a.cassette or str(out / "cassette.jsonl")
+    gwdir = tempfile.mkdtemp(prefix="sokgw")  # short path: Unix socket names are limited to 107 bytes
+    gw = gateway.Gateway(f"{gwdir}/gw.sock", cassette, a.base_url, a.key_env, a.replay).start()
+    failed = []
+    try:
+        with ThreadPoolExecutor(a.jobs) as ex:
+            for i, (name, ok, note) in enumerate(ex.map(lambda x: one_llm(repo, out, gwdir, a, *x), runs), 1):
+                print(f"[{i}/{len(runs)}] {'ok ' if ok else 'BAD'} {name} ({note})", flush=True)
+                if not ok:
+                    failed.append(name)
+    finally:
+        gw.stop()
+        shutil.rmtree(gwdir, ignore_errors=True)
+    print(f"{len(runs) - len(failed)} of {len(runs)} runs valid; model calls made: {gw.calls}")
+    if failed:
+        print("not valid after all attempts:\n  " + "\n  ".join(failed))
 
 
 if __name__ == "__main__":
