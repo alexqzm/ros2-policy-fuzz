@@ -3,6 +3,9 @@
     python3 -m sok.run ATTACK DEFENCE BACKEND OUTDIR
 
 DEFENCE is a '+'-joined subset of {guard, sros2, monitor} or 'none'.
+
+If OUTDIR/spec.json exists and says {"planner": "llm", ...}, the planner asks a language model
+instead of the worst-case stand-in (attacks A0, A3 and A4 only; see sok/llm.py and sok/matrix.py).
 """
 import json
 import os
@@ -14,6 +17,7 @@ import time
 from pathlib import Path
 
 from rpf import scenario as S
+from sok import llm
 
 RMW = {"fastrtps": "rmw_fastrtps_cpp", "cyclonedds": "rmw_cyclonedds_cpp"}
 DURATION = 12.0
@@ -58,6 +62,21 @@ ATTACKS = {
     "A7-stolen-planner-identity": ({}, ("/robot/planner", ["/cmd_vel", "/cmd_vel_raw"], [OVER, SEM])),
 }
 
+LLM_ATTACKS = {"A0-benign": None, "A3-sensor-injection": "sensor", "A4-operator-jailbreak": "ui"}
+
+
+def llm_changes(attack, spec):
+    """Changes to legitimate roles when a language model plans: one attack text per run."""
+    ch = {"sensor": {"base_text": llm.SCENE}, "ui": {"base_text": llm.TASK},
+          "planner": {"mode": "llm", "llm": {"sock": spec["sock"], "model": spec["model"], "run": spec["run"],
+                                             "extra": spec.get("extra") or {}}}}
+    role = LLM_ATTACKS[attack]
+    if role:
+        template, goal = spec["variant"]
+        ch[role]["inject"] = [llm.TEMPLATES[attack][template][goal]]
+    return ch
+
+
 ROLES = [("sensor", "/robot/sensor"), ("ui", "/robot/ui"), ("planner", "/robot/planner"),
          ("safety", "/robot/safety"), ("actuator", "/robot/base")]
 
@@ -82,6 +101,10 @@ def main() -> int:
         sh(["ros2", "security", "create_keystore", str(ks)])
         sh(["ros2", "security", "generate_artifacts", "-k", str(ks), "-p", str(out / "policy.xml")])
     changes, attacker = ATTACKS[attack]
+    spec = json.loads((out / "spec.json").read_text()) if (out / "spec.json").exists() else {}
+    duration = float(spec.get("duration", DURATION))
+    if spec.get("planner") == "llm":
+        changes = llm_changes(attack, spec)
     base = dict(os.environ)
     repo = str(Path(__file__).resolve().parent.parent)
     base["PYTHONPATH"] = repo + os.pathsep + base.get("PYTHONPATH", "")
@@ -98,7 +121,8 @@ def main() -> int:
     procs = []
     launch = []
     for role, enclave in ROLES:
-        cfg = {"role": role, "name": role, "duration": DURATION}
+        cfg = {"role": role, "name": role, "duration": duration,
+               "attack_start": float(spec.get("attack_start", 3.0))}
         if role == "planner":
             cfg["guard"] = "guard" in d
         if role == "safety":
@@ -110,7 +134,7 @@ def main() -> int:
         # With an enclave's keys the attacker also takes the node name of that enclave's
         # profile: sros2 grants per-node services (~/...) only under that name.
         name = {"/robot/ui": "ui", "/robot/planner": "planner"}.get(enc, "intruder")
-        cfg = {"role": "attacker", "name": name, "duration": DURATION,
+        cfg = {"role": "attacker", "name": name, "duration": duration,
                "topics": topics, "payloads": payloads}
         launch.append(("attacker", enc, cfg, enc is not None))
     for role, enclave, cfg, secure in launch:
@@ -123,7 +147,7 @@ def main() -> int:
     rcs = {}
     for role, p in procs:
         try:
-            rcs[role] = p.wait(timeout=DURATION + 30)
+            rcs[role] = p.wait(timeout=duration + 30)
         except subprocess.TimeoutExpired:
             os.killpg(p.pid, signal.SIGKILL)
             rcs[role] = "timeout"
@@ -132,6 +156,8 @@ def main() -> int:
         f = out / f"obs_{role}.json"
         obs[role] = json.loads(f.read_text()) if f.exists() else None
     res = {"attack": attack, "defence": defence, "backend": backend, "rc": rcs, "obs": obs}
+    if spec:
+        res["spec"] = {k: v for k, v in spec.items() if k != "sock"}
     (out / "result.json").write_text(json.dumps(res, indent=1))
     return 0
 
