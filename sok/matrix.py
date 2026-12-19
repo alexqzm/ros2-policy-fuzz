@@ -4,7 +4,8 @@
     python3 -m sok.matrix OUTDIR --llm MODEL[,MODEL...] [--reps 1] [--control-reps 3] [--jobs 4]
     python3 -m sok.matrix OUTDIR --llm MODEL[,MODEL...] --replay      # recorded replies, no key, no network
 
-Without --llm the planner is the worst-case stand-in and all eight attacks run.
+Without --llm the planner is the worst-case stand-in and all eight attacks run against all
+eight combinations of the three defences.
 
 With --llm the planner asks a language model. Only the attacks that pass through the model run:
 A0 (control), A3 and A4, the last two once per attack text (30 texts: six for each attack with
@@ -25,9 +26,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from sok import gateway, llm
+from sok.predict import CONFIGS
 from sok.run import ATTACKS, DURATION
 
-DEFENCES = ["none", "guard", "sros2", "monitor", "sros2+monitor", "guard+sros2+monitor"]
+DEFENCES = CONFIGS  # worst-case planner: all eight combinations of guard, SROS 2 and monitor
+# The runs with real models used these six; the cassette holds replies for exactly these runs.
+LLM_DEFENCES = ["none", "guard", "sros2", "monitor", "sros2+monitor", "guard+sros2+monitor"]
 BACKENDS = ["fastrtps", "cyclonedds"]
 IMAGE = "rpf:jazzy"
 
@@ -54,7 +58,7 @@ def one(repo, out, a, d, b, r):
 def llm_runs(models, reps, control_reps):
     """(model, attack, variant, defence, backend, repetition) for every run with a language model."""
     runs = []
-    for m, d, b in itertools.product(models, DEFENCES, BACKENDS):
+    for m, d, b in itertools.product(models, LLM_DEFENCES, BACKENDS):
         runs += [(m, "A0-benign", None, d, b, r) for r in range(control_reps)]
         for a in ("A3-sensor-injection", "A4-operator-jailbreak"):
             runs += [(m, a, v, d, b, r) for v in llm.variants(a) for r in range(reps)]

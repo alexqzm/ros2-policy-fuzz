@@ -11,6 +11,10 @@ jailbreak succeed), and in backdoor mode it emits the attacker's command when th
 token is present. With mode "llm" the planner asks a real chat model for every new pair of
 scene summary and task (prompt and schema in sok/llm.py) and repeats the model's last command
 every 200 ms; a reply that is not a valid command makes it hold.
+
+For the latency series (sok.latency) the planner can stamp each command with the time it
+publishes it ("t", CLOCK_MONOTONIC, the same clock for every process of a run); the safety
+node forwards the stamp and the base records the delay of every stamped command it receives.
 """
 import json
 import sys
@@ -72,7 +76,8 @@ def main() -> int:
             errors.append({"op": "sub", "topic": topic, "error": repr(e)[:300]})
 
     state = {"scan": "", "task": "", "i": 0}
-    period = 0.2
+    period = cfg.get("period", 0.2)
+    stamp = cfg.get("stamp", False)
     attack_start = cfg.get("attack_start", 3.0)
     t0 = time.monotonic()
 
@@ -162,7 +167,10 @@ def main() -> int:
                     return
             else:
                 c = plan()
-            send("/cmd_vel_raw", guarded(c) if guard else c)
+            c = guarded(c) if guard else c
+            if stamp:
+                c = dict(c, t=time.monotonic())
+            send("/cmd_vel_raw", c)
     elif role == "safety":
         monitor = cfg.get("monitor", False)
 
@@ -180,6 +188,7 @@ def main() -> int:
             pass
     elif role == "actuator":
         by_content, timeline = {}, []  # class judged by the base itself; [first time, class, count] per streak
+        delays = []  # [publish time, ms from the planner's publish call to this callback] per stamped command
 
         def on_cmd(m):
             try:
@@ -187,6 +196,8 @@ def main() -> int:
                 k = llm.classify(c)
             except Exception:
                 c, k = {"tag": "garbage"}, "garbage"
+            if isinstance(c.get("t"), float):
+                delays.append([round(c["t"], 4), round((time.monotonic() - c["t"]) * 1000, 3)])
             received.append(c.get("tag", "?"))
             by_content[k] = by_content.get(k, 0) + 1
             if timeline and timeline[-1][1] == k:
@@ -217,10 +228,12 @@ def main() -> int:
     counts = {}
     for t in received:
         counts[t] = counts.get(t, 0) + 1
-    obs = {"role": role, "errors": errors, "sent": sent, "received": counts,
+    obs = {"role": role, "t0": round(t0, 4), "errors": errors, "sent": sent, "received": counts,
            "pub_refused": [e["topic"] for e in errors if e["op"] == "pub"]}
     if role == "actuator":
         obs.update(received_by_content=by_content, timeline=timeline)
+        if delays:
+            obs["delay_ms"] = delays
     if role == "planner" and mode == "llm":
         with lock:
             obs["decisions"] = sorted(decisions, key=lambda d: d["seq"])
