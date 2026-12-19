@@ -271,9 +271,19 @@ The nodes are those of `nodes.py`; no third-party navigation stack runs. The pre
 
 It differs from the table of system A in 12 of the 64 cells that the two share, and in the direction the design rules give: the limiter stops overspeed from every class without the help of SROS 2, and code in the planner process or the planner's stolen keys no longer pass the guard once SROS 2 confines that identity to `/plan_cmd`. What passes all three defences moves to the identity that has a route without the guard: a semantically unsafe command from the compromised teleoperation node.
 
-The prediction above was committed and pushed before any run on system B was made, node tests included. The runs and their comparison with it follow in a later commit:
+The prediction above was committed and pushed (commit `f5f6ed3`) before any run on system B was made, node tests included. The matrix is 9 classes x 8 configurations x 2 DDS implementations x 3 repetitions = 432 runs of 14 s with the attack from 5 s:
 
 ```bash
 python3 -m sok.matrix results-b --system B --reps 3 --duration 14 --attack-start 5 --jobs 4
 python3 -m sok.report results-b
 ```
+
+### First execution (19 December 2026, 14:00 to 14:20 UTC)
+
+432 runs with the runner of commit `f5f6ed3` and `--jobs 6`. Results: `results-b/first/` (`summary.md`, `summary.json`, `runs.tgz`).
+
+* The unsafe types at the base and the publishers that SROS 2 refused equal the prediction in 432 of 432 runs.
+* In one run, `A2t-compromised-teleop__sros2+monitor__fastrtps__r2`, no benign command reached the base, against the prediction. So 431 of 432 runs agree on all three points.
+* The run exposed a defect of the runner: `run.py` did not pass `attack_start` to the attacker's own process, which therefore began at its default of 3 s and not at the 5 s that the command line asked for. This concerns the four classes with a process of their own (A1, A2, A2t, A7: the first command of the attack reached the base 2.6 to 3.7 s after the base started, 3.0 to 3.1 s in the median run); the classes that act through the sensor, the UI or the planner began at 5 s. In the run that differs, the secured navigation route had not been discovered yet when the teleoperation attacker began; from then on the multiplexer gave the attacker's commands priority and dropped the 51 navigation commands that arrived. With SROS 2 on, the first benign command reached the base after 0.8 s in the median run and after 3.9 s in the slowest.
+
+The defect is fixed in the commit that adds this paragraph (`node_configs` in `run.py`, with a test), and the matrix is repeated with the fixed runner. Neither the prediction nor `predict.py` was changed.

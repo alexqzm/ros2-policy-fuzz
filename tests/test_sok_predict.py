@@ -160,6 +160,25 @@ def test_run_places_each_check_in_the_role_of_its_hop():
     assert matrix.stand_in_spec("B", 14.0, 5.0) == {"system": "B", "duration": 14.0, "attack_start": 5.0}
 
 
+def test_every_process_of_a_run_is_told_when_the_attack_starts():
+    # The first execution of the system B matrix started the attacker's own process at the
+    # default 3 s while the spec said 5 s: the runner did not pass the value on.
+    spec = matrix.stand_in_spec("B", 14.0, 5.0)
+    for name in ("A", "B"):
+        system = systems.get(name)
+        for attack, (changes, attacker) in system["attacks"].items():
+            launch = run.node_configs(system, {"sros2"}, changes, attacker, 14.0, spec)
+            assert [role for role, _, _, _ in launch] == [r for r, _ in system["roles"]] + ["attacker"] * bool(attacker)
+            assert {cfg["attack_start"] for _, _, cfg, _ in launch} == {5.0}, (name, attack)
+            assert {cfg["duration"] for _, _, cfg, _ in launch} == {14.0}
+    # Without a spec nothing changes for system A: every process starts the attack at 3 s.
+    changes, attacker = systems.A["attacks"]["A7-stolen-planner-identity"]
+    launch = run.node_configs(systems.A, set(), changes, attacker, run.DURATION, {})
+    assert {cfg["attack_start"] for _, _, cfg, _ in launch} == {3.0}
+    role, enclave, cfg, secure = launch[-1]
+    assert (role, secure) == ("attacker", True) and cfg["topics"] and cfg["payloads"]
+
+
 def test_configurations_are_the_full_factorial():
     want = {frozenset(c) for n in range(4) for c in itertools.combinations(predict.CHECKS, n)}
     assert {frozenset(predict.defences(c)) for c in predict.CONFIGS} == want

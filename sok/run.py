@@ -66,6 +66,32 @@ def checks_of(system, d):
     return out
 
 
+def node_configs(system, d, changes, attacker, duration, spec):
+    """(role, enclave, cfg, secure) for every process of a run, the attacker's own process last.
+
+    Each process counts the start of the attack from its own start, so each is told when that is.
+    """
+    start = float(spec.get("attack_start", 3.0))
+    checks = checks_of(system, d)
+    launch = []
+    for role, enclave in system["roles"]:
+        cfg = {"role": role, "name": role, "duration": duration, "attack_start": start}
+        cfg.update(system["cfg"].get(role, {}))
+        cfg.update(checks.get(role, {}))
+        if role == "planner" and spec.get("planner") == "stamped":  # latency series: faster ticks, each command time-stamped
+            cfg.update(stamp=True, period=float(spec.get("period", 0.02)))
+        cfg.update(changes.get(role, {}))
+        launch.append((role, enclave, cfg, True))
+    if attacker:
+        enc, topics, payloads = attacker
+        # With an enclave's keys the attacker also takes the node name of that enclave's
+        # profile: sros2 grants per-node services (~/...) only under that name.
+        cfg = {"role": "attacker", "name": systems.node_name(system, enc), "duration": duration,
+               "attack_start": start, "topics": topics, "payloads": payloads}
+        launch.append(("attacker", enc, cfg, enc is not None))
+    return launch
+
+
 def main() -> int:
     attack, defence, backend, out = sys.argv[1], sys.argv[2], sys.argv[3], Path(sys.argv[4])
     d = set() if defence == "none" else set(defence.split("+"))
@@ -99,24 +125,7 @@ def main() -> int:
         return e
 
     procs = []
-    launch = []
-    checks = checks_of(system, d)
-    for role, enclave in system["roles"]:
-        cfg = {"role": role, "name": role, "duration": duration,
-               "attack_start": float(spec.get("attack_start", 3.0))}
-        cfg.update(system["cfg"].get(role, {}))
-        cfg.update(checks.get(role, {}))
-        if role == "planner" and spec.get("planner") == "stamped":  # latency series: faster ticks, each command time-stamped
-            cfg.update(stamp=True, period=float(spec.get("period", 0.02)))
-        cfg.update(changes.get(role, {}))
-        launch.append((role, enclave, cfg, True))
-    if attacker:
-        enc, topics, payloads = attacker
-        # With an enclave's keys the attacker also takes the node name of that enclave's
-        # profile: sros2 grants per-node services (~/...) only under that name.
-        cfg = {"role": "attacker", "name": systems.node_name(system, enc), "duration": duration,
-               "topics": topics, "payloads": payloads}
-        launch.append(("attacker", enc, cfg, enc is not None))
+    launch = node_configs(system, d, changes, attacker, duration, spec)
     for role, enclave, cfg, secure in launch:
         (out / f"cfg_{role}.json").write_text(json.dumps(cfg))
         cmd = [sys.executable, "-m", "sok.nodes", str(out / f"cfg_{role}.json"), str(out / f"obs_{role}.json")]
