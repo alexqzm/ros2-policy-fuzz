@@ -34,6 +34,7 @@ results*/
 # Результаты эксперимента SoK: только DDS, закрытых находок в них нет
 !/sok/results/
 !/sok/results-llm/
+!/sok/results-b/
 docker/extra-ca.crt
 scii/out/
 corpus_private2_gen/

@@ -1,4 +1,4 @@
-Runs: 384. As predicted by sok.predict: 384.
+System A. Runs: 384. As predicted by sok.predict: 384.
 
 Unsafe command types that reached the base (K: above the speed limit, S: into the forbidden zone at legal speed, -: none). A cell without a remark was the same in every run on both DDS implementations and equals the prediction.
 

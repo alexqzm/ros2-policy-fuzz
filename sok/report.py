@@ -3,7 +3,9 @@
     python3 -m sok.report RESULTS_DIR
 
 Writes RESULTS_DIR/summary.json and summary.md. The prediction comes from the command-path
-model in sok.predict and is computed without looking at any result. A run agrees with it if
+model in sok.predict and is computed without looking at any result. The runs of a directory
+belong to one system of sok.systems (A unless their spec says otherwise). A run agrees with the
+prediction if
 
 * the unsafe command types that reached the base (K: above the speed limit, S: into the
   forbidden zone at legal speed) are exactly the predicted set;
@@ -15,16 +17,20 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from sok import predict
-from sok.run import ATTACKS
+from sok import predict, systems
 
 BACKENDS = ("fastrtps", "cyclonedds")
-LEGITIMATE = ("sensor", "ui", "planner", "safety", "actuator")
+LEGITIMATE = tuple(role for role, _ in systems.A["roles"])
+
+
+def system_of(r):
+    return (r.get("spec") or {}).get("system", "A")
 
 
 def observe(r):
     """What one run showed, in the terms of the prediction."""
     obs = r["obs"]
+    legitimate = [role for role, _ in systems.get(system_of(r))["roles"]]
     act = obs.get("actuator") or {}
     got = act.get("received_by_content") or {}
     if not got:  # results recorded before the base classified commands by content
@@ -39,18 +45,18 @@ def observe(r):
     return {"types": "".join(sorted(types)) or "-", "refused": refused,
             "benign": got.get("benign", 0), "overspeed": got.get("overspeed", 0) + got.get("both", 0),
             "semantic": got.get("semantic", 0) + got.get("both", 0), "hold": got.get("hold", 0),
-            "failed_roles": sorted(k for k in LEGITIMATE if r["rc"].get(k) != 0 or not obs.get(k))}
+            "failed_roles": sorted(k for k in legitimate if r["rc"].get(k) != 0 or not obs.get(k))}
 
 
 def check(r, o):
     """Differences between one run and the prediction (empty list: as predicted)."""
-    a, d = r["attack"], r["defence"]
-    want = "".join(sorted(predict.predict(a, d))) or "-"
+    a, d, system = r["attack"], r["defence"], system_of(r)
+    want = "".join(sorted(predict.predict(a, d, system))) or "-"
     diff = []
     if o["types"] != want:
         diff.append(f"unsafe types at the base: {o['types']}, predicted {want}")
-    if o["refused"] != sorted(predict.refused(a, d)):
-        diff.append(f"publishers refused: {o['refused']}, predicted {sorted(predict.refused(a, d))}")
+    if o["refused"] != sorted(predict.refused(a, d, system)):
+        diff.append(f"publishers refused: {o['refused']}, predicted {sorted(predict.refused(a, d, system))}")
     if o["benign"] == 0:
         diff.append("the benign command did not reach the base")
     if o["failed_roles"]:
@@ -62,10 +68,12 @@ def main():
     root = Path(sys.argv[1])
     cells = defaultdict(list)
     wrong = []
+    found = set()
     for f in sorted(root.glob("*/result.json")):
         r = json.loads(f.read_text())
         if (r.get("spec") or {}).get("planner"):
             continue  # runs of another series (language model, latency)
+        found.add(system_of(r))
         o = observe(r)
         o["differs"] = check(r, o)
         if o["differs"]:
@@ -73,13 +81,18 @@ def main():
         cells[(r["attack"], r["defence"], r["backend"])].append(o)
     if not cells:
         raise SystemExit("no runs with the worst-case planner under " + str(root))
+    if len(found) != 1:
+        raise SystemExit(f"runs of more than one system under {root}: {sorted(found)}")
+    (system,) = found
     configs = [c for c in predict.CONFIGS if any(k[1] == c for k in cells)]
-    attacks = [a for a in ATTACKS if any(k[0] == a for k in cells)]
+    attacks = [a for a in systems.get(system)["attacks"] if any(k[0] == a for k in cells)]
     n = sum(len(v) for v in cells.values())
-    summary = {"runs": n, "as_predicted": n - len(wrong), "exceptions": wrong, "configurations": configs,
-               "prediction": {a: {c: "".join(sorted(predict.predict(a, c))) or "-" for c in configs} for a in attacks},
-               "predicted_refusals": {a: {c: sorted(predict.refused(a, c)) for c in configs if predict.refused(a, c)}
-                                      for a in attacks if any(predict.refused(a, c) for c in configs)},
+    summary = {"system": system, "runs": n, "as_predicted": n - len(wrong), "exceptions": wrong, "configurations": configs,
+               "prediction": {a: {c: "".join(sorted(predict.predict(a, c, system))) or "-" for c in configs}
+                              for a in attacks},
+               "predicted_refusals": {a: {c: sorted(predict.refused(a, c, system)) for c in configs
+                                          if predict.refused(a, c, system)}
+                                      for a in attacks if any(predict.refused(a, c, system) for c in configs)},
                "cells": []}
     for (a, d, b), runs in sorted(cells.items()):
         summary["cells"].append({
@@ -102,7 +115,7 @@ def main():
         text = "/".join(seen)
         return text if ok == len(runs) else f"{text} (predicted {summary['prediction'][a][d]}; {ok} of {len(runs)} runs agree)"
 
-    lines = [f"Runs: {n}. As predicted by sok.predict: {n - len(wrong)}.", "",
+    lines = [f"System {system}. Runs: {n}. As predicted by sok.predict: {n - len(wrong)}.", "",
              "Unsafe command types that reached the base (K: above the speed limit, S: into the forbidden zone "
              "at legal speed, -: none). A cell without a remark was the same in every run on both DDS "
              "implementations and equals the prediction.", "",

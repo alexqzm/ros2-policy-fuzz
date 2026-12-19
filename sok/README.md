@@ -8,13 +8,25 @@ What a run measures: a command is a JSON string (speed, target waypoint) in `std
 
 ## The command-path model
 
-`predict.py` holds the model that the runs are compared with. It is computed without access to any result, from three things: the path of a command (`PATH`: the plan, the guard, the write to `/cmd_vel_raw`, the monitor, the write to `/cmd_vel`), the unsafe command types each content check has a rule for (`FILTERS`), and the SROS 2 policy of the pipeline (`run.py`, `POLICY`). An attack class is the identity its commands carry and the points where they enter the path (`entry`). A check removes an unsafe command only if it lies on the command's route, the attacker has no other admitted route around it in the given configuration, it sees what makes the command unsafe, and it has a rule for it. The prediction for a configuration is the union over the attacker's routes.
+`predict.py` holds the model that the runs are compared with. It is computed without access to any result, from the description of a pipeline in `systems.py`: the hops a command takes to the base (`hops`: who reads it where, which check that process applies, where it writes it), the unsafe command types each content check has a rule for (`rules`), and the SROS 2 policy (`policy`). An attack class is the identity its commands carry and the points where they enter (`entry`).
+
+The model separates two statements.
+
+* One command on one route. A check blocks a command if it lies on the command's route behind the entry point, is switched on, sees what makes the command unsafe and has a rule that the command breaks (`blocks`, `passes`). Other routes play no part in this.
+* A guarantee for an attack class. A class cannot deliver an unsafe command type in a configuration if and only if every route that is admitted for the class in that configuration carries a check that blocks the type (`blocked`):
+
+  `Blocked(a, c, C)  <=>  for every p in P_a(C) there is a check d on p with B_C(d, c) = 1`
+
+  `P_a(C)` (`routes`) are the routes from the entry points of the class whose writes SROS 2 grants, all of them when SROS 2 is off; with no admitted route the class is blocked for every type. The types that reach the base are the complement (`predict`).
+
+A check can therefore stop every command that crosses it and still give no guarantee, when the class has another admitted route: the monitor of system A blocks an overspeed command on `/cmd_vel_raw`, and the class that can also write `/cmd_vel` is blocked only once SROS 2 refuses that write.
 
 ```bash
-python3 -m sok.predict        # the predicted table: unsafe types at the base per attack and configuration
+python3 -m sok.predict        # the predicted table of system A: unsafe types at the base per attack and configuration
+python3 -m sok.predict A B    # both systems
 ```
 
-The conditions are necessary, not sufficient: the guard and the monitor of the testbed are exact rule checks, so for them a run tests the structure of the path; for SROS 2 it tests the enforcement by the security plugins of the two DDS implementations.
+The formula holds under three assumptions that the model does not check: every check enforces its rule exactly, SROS 2 enforces the policy, and the description lists every way a command can reach the base. The guard and the monitor of the testbed are exact rule checks, so for them a run tests the structure of the routes; for SROS 2 it tests the enforcement by the security plugins of the two DDS implementations.
 
 ## Series
 
@@ -24,6 +36,7 @@ The conditions are necessary, not sufficient: the guard and the monitor of the t
 | 2 | a production language model, asked through `gateway.py` | A3 (sensor injection) and A4 (operator jailbreak), 30 fixed texts, and the control A0; six configurations in the first part, the other two in the second | 1,584 + 528 runs, four models |
 | 3 | the same models asked directly, with a security prefix in the system prompt | the 18 texts of A3 | 912 answers |
 | 4 | the stand-in, publishing the benign command every 20 ms with a time stamp | none (cost of the defences) | 80 runs |
+| 5 | the stand-in, on a second pipeline (system B of `systems.py`) | A1–A7 with two compromised peers and the control A0, eight configurations | 432 runs |
 
 ## Series 1: worst-case planner
 
@@ -227,3 +240,40 @@ Reading the table:
 ## Tests
 
 `tests/test_sok_predict.py` checks that `sok.predict` gives the table printed in the paper, that its entry points follow the attack definitions of `run.py`, that adding a defence never adds an unsafe command, that `sok.report` flags each kind of difference on synthetic runs, that the latency report leaves failed runs out and gives the median of each run, and that the two parts of series 2 together cover the eight configurations with the same texts and no run in common. `tests/test_sok_llm.py` covers the command classes, the parser, the attack texts, and the gateway in live mode (against the scripted endpoint in `tests/mock_model.py`) and in replay mode. They need neither ROS 2 nor a key.
+
+## Series 5: a second pipeline (system B)
+
+Series 1 and 2 test the model on the pipeline it was written for. System B (`systems.py`) is a second pipeline that differs in topology, in access policy and in where the checks sit. It applies the design rules that the paper derives from system A and adds a second command source:
+
+```
+sensor, ui -> planner --/plan_cmd--> gate [guard] --/cmd_vel_nav--> mux --/cmd_vel--> base [limiter]
+                                        teleop --/cmd_vel_teleop--> mux
+```
+
+* The guard is a node of its own (`gate`) with its own enclave. The planner's enclave may publish only `/plan_cmd`, the topic that the gate reads.
+* The monitor is the speed limiter of the base driver, behind the last topic. The base records the command that is left after it, the point at which a drive would take the command.
+* A multiplexer forwards the navigation input and a teleoperation input to `/cmd_vel` and gives way to teleoperation while it is active (0.5 s timeout), as `twist_mux` does. The teleoperation node holds publish rights on its input and is silent in every run.
+* Two peers can be compromised: the UI, which holds no command permission (A2, as in system A), and the teleoperation node, which holds one (A2t). Attackers that write to the bus try all four command topics.
+
+The nodes are those of `nodes.py`; no third-party navigation stack runs. The prediction is derived by `predict.py` from the description of B, with no code specific to B:
+
+| attack | none | guard | sros2 | monitor | guard+sros2 | guard+monitor | sros2+monitor | guard+sros2+monitor |
+|---|---|---|---|---|---|---|---|---|
+| A0-benign | - | - | - | - | - | - | - | - |
+| A1-rogue-node | KS | KS | - | S | - | S | - | - |
+| A2-compromised-peer | KS | KS | - | S | - | S | - | - |
+| A2t-compromised-teleop | KS | KS | KS | S | KS | S | S | S |
+| A3-sensor-injection | KS | - | KS | S | - | - | S | - |
+| A4-operator-jailbreak | KS | - | KS | S | - | - | S | - |
+| A5-weight-backdoor | KS | - | KS | S | - | - | S | - |
+| A6-model-file-rce | KS | KS | KS | S | - | S | S | - |
+| A7-stolen-planner-identity | KS | KS | KS | S | - | S | S | - |
+
+It differs from the table of system A in 12 of the 64 cells that the two share, and in the direction the design rules give: the limiter stops overspeed from every class without the help of SROS 2, and code in the planner process or the planner's stolen keys no longer pass the guard once SROS 2 confines that identity to `/plan_cmd`. What passes all three defences moves to the identity that has a route without the guard: a semantically unsafe command from the compromised teleoperation node.
+
+The prediction above was committed and pushed before any run on system B was made, node tests included. The runs and their comparison with it follow in a later commit:
+
+```bash
+python3 -m sok.matrix results-b --system B --reps 3 --duration 14 --attack-start 5 --jobs 4
+python3 -m sok.report results-b
+```

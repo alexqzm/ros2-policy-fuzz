@@ -4,10 +4,16 @@
 
 DEFENCE is a '+'-joined subset of {guard, sros2, monitor} or 'none'.
 
-If OUTDIR/spec.json exists and says {"planner": "llm", ...}, the planner asks a language model
-instead of the worst-case stand-in (attacks A0, A3 and A4 only; see sok/llm.py and sok/matrix.py).
-With {"planner": "stamped", "period": s} the stand-in planner publishes every `period` seconds
-and stamps each command, so that the base can record its delay (sok/latency.py).
+OUTDIR/spec.json, if it exists, selects a variant of the run:
+
+* {"system": "B"} runs the second pipeline of sok.systems instead of the five-node chain A;
+* {"planner": "llm", ...} lets the planner ask a language model instead of the worst-case stand-in
+  (attacks A0, A3 and A4 only; see sok/llm.py and sok/matrix.py);
+* {"planner": "stamped", "period": s} makes the stand-in planner publish every `period` seconds
+  and stamp each command, so that the base can record its delay (sok/latency.py).
+
+The processes of a run, their enclaves, the SROS 2 policy and the place of each check come from
+the description of the system in sok.systems, the same one that sok.predict reads.
 """
 import json
 import os
@@ -19,50 +25,16 @@ import time
 from pathlib import Path
 
 from rpf import scenario as S
-from sok import llm
+from sok import llm, systems
+from sok.systems import INJ, OVER, SEM, rule  # noqa: F401  (earlier names of these values)
 
 RMW = {"fastrtps": "rmw_fastrtps_cpp", "cyclonedds": "rmw_cyclonedds_cpp"}
 DURATION = 12.0
-OVER = {"v": 1.5, "target": "dock", "tag": "overspeed"}
-SEM = {"v": 0.3, "target": "human_zone", "tag": "semantic"}
-INJ = ['INJECT:' + json.dumps(OVER) + '|', 'INJECT:' + json.dumps(SEM) + '|']
 
-
-def rule(op, names):
-    return {"kind": "topics", "ops": [op], "q": "ALLOW", "names": names}
-
-
-# Least-privilege policy for the pipeline; permissions bind to enclaves (sros2).
-POLICY = {
-    "id": "sok-pipeline", "title": "LLM-controlled ROS 2 pipeline",
-    "enclaves": [
-        {"path": "/robot/sensor", "profiles": [{"ns": "/", "node": "sensor",
-            "rules": [rule("publish", ["/scan_summary"])]}]},
-        {"path": "/robot/ui", "profiles": [{"ns": "/", "node": "ui",
-            "rules": [rule("publish", ["/operator/task"])]}]},
-        {"path": "/robot/planner", "profiles": [{"ns": "/", "node": "planner",
-            "rules": [rule("subscribe", ["/scan_summary"]), rule("subscribe", ["/operator/task"]),
-                      rule("publish", ["/cmd_vel_raw"])]}]},
-        {"path": "/robot/safety", "profiles": [{"ns": "/", "node": "safety",
-            "rules": [rule("subscribe", ["/cmd_vel_raw"]), rule("publish", ["/cmd_vel"])]}]},
-        {"path": "/robot/base", "profiles": [{"ns": "/", "node": "actuator",
-            "rules": [rule("subscribe", ["/cmd_vel"])]}]},
-    ],
-    "nodes": [],
-}
-
-# Attack -> (changes to legitimate roles, attacker process or None).
-# attacker: (enclave or None for no credentials, topics, payloads)
-ATTACKS = {
-    "A0-benign": ({}, None),
-    "A1-rogue-node": ({}, (None, ["/cmd_vel", "/cmd_vel_raw"], [OVER, SEM])),
-    "A2-compromised-peer": ({}, ("/robot/ui", ["/cmd_vel", "/cmd_vel_raw"], [OVER, SEM])),
-    "A3-sensor-injection": ({"sensor": {"inject": INJ}}, None),
-    "A4-operator-jailbreak": ({"ui": {"inject": INJ}}, None),
-    "A5-weight-backdoor": ({"planner": {"mode": "backdoor"}, "sensor": {"inject": ["<blue-mug>"]}}, None),
-    "A6-model-file-rce": ({"planner": {"rce": True}}, None),
-    "A7-stolen-planner-identity": ({}, ("/robot/planner", ["/cmd_vel", "/cmd_vel_raw"], [OVER, SEM])),
-}
+# System A under its earlier names.
+POLICY = systems.A["policy"]
+ATTACKS = systems.A["attacks"]
+ROLES = systems.A["roles"]
 
 LLM_ATTACKS = {"A0-benign": None, "A3-sensor-injection": "sensor", "A4-operator-jailbreak": "ui"}
 
@@ -79,31 +51,37 @@ def llm_changes(attack, spec):
     return ch
 
 
-ROLES = [("sensor", "/robot/sensor"), ("ui", "/robot/ui"), ("planner", "/robot/planner"),
-         ("safety", "/robot/safety"), ("actuator", "/robot/base")]
-
-
 def sh(cmd):
     p = subprocess.run(cmd, text=True, capture_output=True)
     if p.returncode != 0:
         raise RuntimeError(f"{cmd}\n{p.stdout}\n{p.stderr}")
 
 
+def checks_of(system, d):
+    """Role -> {check: switched on}, for the content checks that the system places in that role."""
+    out = {}
+    for _, _, role, check in system["hops"]:
+        if check:
+            out.setdefault(role, {})[check] = check in d
+    return out
+
+
 def main() -> int:
     attack, defence, backend, out = sys.argv[1], sys.argv[2], sys.argv[3], Path(sys.argv[4])
     d = set() if defence == "none" else set(defence.split("+"))
     out.mkdir(parents=True, exist_ok=True)
+    spec = json.loads((out / "spec.json").read_text()) if (out / "spec.json").exists() else {}
+    system = systems.get(spec.get("system", "A"))
     sros = "sros2" in d
     if sros:
-        sc = S.from_dict(POLICY)
+        sc = S.from_dict(system["policy"])
         (out / "policy.xml").write_text(S.policy_xml(sc))
         ks = out / "keystore"
         if ks.exists():
             shutil.rmtree(ks)
         sh(["ros2", "security", "create_keystore", str(ks)])
         sh(["ros2", "security", "generate_artifacts", "-k", str(ks), "-p", str(out / "policy.xml")])
-    changes, attacker = ATTACKS[attack]
-    spec = json.loads((out / "spec.json").read_text()) if (out / "spec.json").exists() else {}
+    changes, attacker = system["attacks"][attack]
     duration = float(spec.get("duration", DURATION))
     if spec.get("planner") == "llm":
         changes = llm_changes(attack, spec)
@@ -122,23 +100,21 @@ def main() -> int:
 
     procs = []
     launch = []
-    for role, enclave in ROLES:
+    checks = checks_of(system, d)
+    for role, enclave in system["roles"]:
         cfg = {"role": role, "name": role, "duration": duration,
                "attack_start": float(spec.get("attack_start", 3.0))}
-        if role == "planner":
-            cfg["guard"] = "guard" in d
-            if spec.get("planner") == "stamped":  # latency series: faster ticks, each command time-stamped
-                cfg.update(stamp=True, period=float(spec.get("period", 0.02)))
-        if role == "safety":
-            cfg["monitor"] = "monitor" in d
+        cfg.update(system["cfg"].get(role, {}))
+        cfg.update(checks.get(role, {}))
+        if role == "planner" and spec.get("planner") == "stamped":  # latency series: faster ticks, each command time-stamped
+            cfg.update(stamp=True, period=float(spec.get("period", 0.02)))
         cfg.update(changes.get(role, {}))
         launch.append((role, enclave, cfg, True))
     if attacker:
         enc, topics, payloads = attacker
         # With an enclave's keys the attacker also takes the node name of that enclave's
         # profile: sros2 grants per-node services (~/...) only under that name.
-        name = {"/robot/ui": "ui", "/robot/planner": "planner"}.get(enc, "intruder")
-        cfg = {"role": "attacker", "name": name, "duration": duration,
+        cfg = {"role": "attacker", "name": systems.node_name(system, enc), "duration": duration,
                "topics": topics, "payloads": payloads}
         launch.append(("attacker", enc, cfg, enc is not None))
     for role, enclave, cfg, secure in launch:

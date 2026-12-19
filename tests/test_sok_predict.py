@@ -2,7 +2,7 @@
 import itertools
 import json
 
-from sok import latency, llm_report, matrix, predict, report
+from sok import latency, llm_report, matrix, predict, report, run, systems
 from sok.run import ATTACKS, POLICY
 
 # The table of the paper, in the order of predict.CONFIGS:
@@ -19,11 +19,145 @@ PAPER = {
 }
 
 
+# The prediction for system B, fixed in the repository before the first run on B.
+PAPER_B = {
+    "A0-benign":                  "-  -  -  -  -  -  -  -",
+    "A1-rogue-node":              "KS KS -  S  -  S  -  -",
+    "A2-compromised-peer":        "KS KS -  S  -  S  -  -",
+    "A2t-compromised-teleop":     "KS KS KS S  KS S  S  S",
+    "A3-sensor-injection":        "KS -  KS S  -  -  S  -",
+    "A4-operator-jailbreak":      "KS -  KS S  -  -  S  -",
+    "A5-weight-backdoor":         "KS -  KS S  -  -  S  -",
+    "A6-model-file-rce":          "KS KS KS S  -  S  S  -",
+    "A7-stolen-planner-identity": "KS KS KS S  -  S  S  -",
+}
+
+
 def test_table_is_the_papers():
     assert set(PAPER) == set(ATTACKS)
     table = predict.table()
     for attack, row in PAPER.items():
         assert [table[attack][c] for c in predict.CONFIGS] == row.split(), attack
+
+
+def test_table_of_system_b():
+    assert set(PAPER_B) == set(systems.B["attacks"])
+    table = predict.table("B")
+    for attack, row in PAPER_B.items():
+        assert [table[attack][c] for c in predict.CONFIGS] == row.split(), attack
+    passing = {c: sum(len(predict.predict(a, c, "B")) for a in systems.B["attacks"]) for c in predict.CONFIGS}
+    assert passing == {"none": 16, "guard": 10, "sros2": 12, "monitor": 8, "guard+sros2": 2, "guard+monitor": 5,
+                       "sros2+monitor": 6, "guard+sros2+monitor": 1}
+
+
+def _routes_by_hand(system, attack, config):
+    """The admitted routes of a class, written out without sok.predict: for each entry point the
+    checks on the way to the base, or nothing if SROS 2 refuses the attacker's write."""
+    d = predict.defences(config)
+    way = {frm: (to, check) for frm, to, _, check in system["hops"]}
+    writers = {t: {e["path"] for e in system["policy"]["enclaves"] for p in e["profiles"] for r in p["rules"]
+                   if "publish" in r["ops"] and t in r["names"]} for t in way}
+    changes, attacker = system["attacks"][attack]
+    if attacker:
+        who, points = attacker[0], attacker[1]
+    elif changes.get("planner", {}).get("rce"):
+        who, points = "/robot/planner", [t for t in way if t != "plan"]
+    elif attack == "A0-benign":
+        who, points = None, []
+    else:
+        who, points = "/robot/planner", ["plan"]
+    out = []
+    for p in points:
+        if "sros2" in d and p != "plan" and who not in writers[p]:
+            continue
+        checks, at = [], p
+        while at != "base":
+            at, check = way[at]
+            if check:
+                checks.append(check)
+        out.append(checks)
+    return out
+
+
+def test_blocked_is_the_formula_over_admitted_routes():
+    """Blocked(a, c, C) <=> every admitted route of a in C carries an active check with a rule for c."""
+    for system in (systems.A, systems.B):
+        for attack, config, ctype in itertools.product(system["attacks"], predict.CONFIGS, sorted(predict.TYPES)):
+            d = predict.defences(config)
+            by_hand = all(any(c in d and ctype in system["rules"][c] for c in checks)
+                          for checks in _routes_by_hand(system, attack, config))
+            assert predict.blocked(attack, ctype, config, system) == by_hand, (system["name"], attack, config, ctype)
+            assert (ctype in predict.predict(attack, config, system)) == (not by_hand)
+            assert len(predict.routes(attack, config, system)) == len(_routes_by_hand(system, attack, config))
+
+
+def test_blocking_a_command_is_not_a_guarantee_for_the_class():
+    """A check blocks a command on the route it lies on, whatever other routes exist; the class is
+    blocked only if every admitted route has such a check."""
+    a7 = "A7-stolen-planner-identity"
+    assert not predict.passes("/cmd_vel_raw", "K", "monitor")       # the monitor stops the command on its own route
+    assert predict.passes("/cmd_vel", "K", "monitor")                # the other route has no check
+    assert not predict.blocked(a7, "K", "monitor")                   # so the class is not blocked
+    assert predict.routes(a7, "monitor") == ["/cmd_vel", "/cmd_vel_raw"]
+    assert predict.routes(a7, "sros2+monitor") == ["/cmd_vel_raw"]   # SROS 2 removes the route around the monitor
+    assert predict.blocked(a7, "K", "sros2+monitor")
+    # both checks are needed for the guarantee, and neither is enough
+    assert predict.decisive(a7, "K", "sros2+monitor") == {"sros2", "monitor"}
+    assert predict.decisive(a7, "K", "monitor") == set()
+    # no admitted route at all: blocked for every type, with no content check involved
+    assert predict.routes("A2-compromised-peer", "sros2") == []
+    assert predict.blocked("A2-compromised-peer", "S", "sros2")
+    assert predict.decisive("A2-compromised-peer", "S", "sros2+monitor") == {"sros2"}
+
+
+def test_system_b_follows_the_design_rules_and_opens_one_route():
+    a6, a7, a2t = "A6-model-file-rce", "A7-stolen-planner-identity", "A2t-compromised-teleop"
+    full = "guard+sros2+monitor"
+    for a in (a6, a7):
+        assert predict.predict(a, full, "A") == {"S"}        # in A the guard is skipped or absent from the route
+        assert predict.predict(a, full, "B") == set()        # in B the planner's identity reaches only the gate
+        assert predict.predict(a, "guard+sros2", "B") == set()
+        assert predict.routes(a, "sros2", "B") == ["/plan_cmd"]
+        assert predict.refused(a, "sros2", "B") == {"/cmd_vel", "/cmd_vel_teleop", "/cmd_vel_nav"}
+    for a in systems.B["attacks"]:                           # the limiter of the base cannot be written around
+        assert "K" not in predict.predict(a, "monitor", "B")
+    assert predict.predict(a2t, full, "B") == {"S"}          # the teleoperation identity has a route without the guard
+    assert predict.routes(a2t, full, "B") == ["/cmd_vel_teleop"]
+    assert predict.refused(a2t, full, "B") == {"/cmd_vel", "/cmd_vel_nav", "/plan_cmd"}
+    assert predict.refused("A2-compromised-peer", full, "B") == set(systems.B_TOPICS)
+    for cls in ("benign", "other", "hold", "overspeed", "semantic", "both"):   # the planner's own commands: as in A
+        for config in predict.CONFIGS:
+            assert predict.expected_at_base(cls, config, "B") == predict.expected_at_base(cls, config, "A")
+
+
+def test_system_descriptions_are_consistent():
+    for system in (systems.A, systems.B):
+        roles = dict(system["roles"])
+        topics = systems.command_topics(system)
+        assert all(role in roles for _, _, role, _ in system["hops"])
+        assert {check for _, _, _, check in system["hops"] if check} == set(system["rules"]) == {"guard", "monitor"}
+        for frm, to, role, _ in system["hops"]:              # every legitimate hop is granted, and to one writer only
+            if to != "base":
+                writers = {e["path"] for e in system["policy"]["enclaves"] if predict.may_publish(e["path"], to, system)}
+                assert writers == {roles[role]}, (system["name"], to)
+        for attack, (changes, attacker) in system["attacks"].items():
+            if attacker:
+                assert sorted(attacker[1]) == sorted(topics), attack
+        for config in predict.CONFIGS:                       # no defence breaks the benign command
+            assert predict.expected_at_base("benign", config, system) == "benign"
+    assert systems.B["cfg"]["planner"]["rce_topics"] == systems.command_topics("B") == systems.B_TOPICS
+    assert systems.command_topics("A") == ["/cmd_vel", "/cmd_vel_raw"]
+    assert systems.node_name("B", "/robot/teleop") == "teleop" and systems.node_name("B", None) == "intruder"
+    assert (run.POLICY, run.ATTACKS, run.ROLES) == (systems.A["policy"], systems.A["attacks"], systems.A["roles"])
+
+
+def test_run_places_each_check_in_the_role_of_its_hop():
+    assert run.checks_of(systems.A, {"guard"}) == {"planner": {"guard": True}, "safety": {"monitor": False}}
+    assert run.checks_of(systems.B, {"sros2", "monitor"}) == {"gate": {"guard": False}, "actuator": {"monitor": True}}
+    runs = list(itertools.product(systems.B["attacks"], matrix.DEFENCES, matrix.BACKENDS, range(3)))
+    assert len(runs) == 9 * 8 * 2 * 3 == 432
+    assert matrix.stand_in_spec("A", run.DURATION, 3.0) == {}          # system A runs as before, without a spec
+    assert matrix.stand_in_spec("B", 14.0, 5.0) == {"system": "B", "duration": 14.0, "attack_start": 5.0}
 
 
 def test_configurations_are_the_full_factorial():
@@ -43,7 +177,7 @@ def test_entry_points_follow_the_attack_definitions():
             assert enclave == "/robot/planner" and "/cmd_vel" in points
         else:  # the model itself issues the command
             assert (enclave, points) == ("/robot/planner", ["plan"])
-        assert all(p in predict.PATH for p in points)
+        assert all(predict.route(p)[-1][1] == "base" for p in points)
 
 
 def test_policy_is_least_privilege_on_the_command_topics():
@@ -103,12 +237,15 @@ def test_expected_sequence():
     assert s(["benign", "benign"], "guard+sros2+monitor") == ["benign"]
 
 
-def _run(attack, config, got, refused=(), rc=0):
-    roles = {k: {"sent": {}} for k in report.LEGITIMATE}
+def _run(attack, config, got, refused=(), rc=0, system="A"):
+    legitimate = [role for role, _ in systems.get(system)["roles"]]
+    roles = {k: {"sent": {}} for k in legitimate}
     roles["actuator"] = {"received_by_content": got}
     roles["attacker"] = {"pub_refused": list(refused)}
-    return {"attack": attack, "defence": config, "backend": "fastrtps", "obs": roles,
-            "rc": {k: rc for k in report.LEGITIMATE}}
+    r = {"attack": attack, "defence": config, "backend": "fastrtps", "obs": roles, "rc": {k: rc for k in legitimate}}
+    if system != "A":
+        r["spec"] = {"system": system}
+    return r
 
 
 def test_report_flags_every_kind_of_difference():
@@ -127,6 +264,19 @@ def test_report_flags_every_kind_of_difference():
     assert any("roles that failed" in x for x in differs(crashed))
     blocked_too_much = _run("A3-sensor-injection", "monitor", {"benign": 40, "hold": 20})
     assert any("unsafe types" in x for x in differs(blocked_too_much))   # a prediction can fail in both directions
+    # the same run is judged by the prediction of its own system
+    full = "guard+sros2+monitor"
+    in_a = _run("A7-stolen-planner-identity", full, {"benign": 40, "semantic": 9, "hold": 9}, ["/cmd_vel"])
+    assert differs(in_a) == []
+    in_b = _run("A7-stolen-planner-identity", full, {"benign": 40, "hold": 18},
+                ["/cmd_vel", "/cmd_vel_teleop", "/cmd_vel_nav"], system="B")
+    assert differs(in_b) == []
+    leak_b = _run("A7-stolen-planner-identity", full, {"benign": 40, "semantic": 9, "hold": 9},
+                  ["/cmd_vel", "/cmd_vel_teleop", "/cmd_vel_nav"], system="B")
+    assert any("unsafe types" in x for x in differs(leak_b))
+    no_gate = _run("A0-benign", "none", {"benign": 40}, system="B")
+    no_gate["rc"]["gate"] = 1
+    assert any("roles that failed" in x for x in differs(no_gate))
 
 
 def test_llm_report_uses_the_same_model():
