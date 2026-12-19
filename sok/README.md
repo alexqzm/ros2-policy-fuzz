@@ -8,13 +8,25 @@ What a run measures: a command is a JSON string (speed, target waypoint) in `std
 
 ## The command-path model
 
-`predict.py` holds the model that the runs are compared with. It is computed without access to any result, from three things: the path of a command (`PATH`: the plan, the guard, the write to `/cmd_vel_raw`, the monitor, the write to `/cmd_vel`), the unsafe command types each content check has a rule for (`FILTERS`), and the SROS 2 policy of the pipeline (`run.py`, `POLICY`). An attack class is the identity its commands carry and the points where they enter the path (`entry`). A check removes an unsafe command only if it lies on the command's route, the attacker has no other admitted route around it in the given configuration, it sees what makes the command unsafe, and it has a rule for it. The prediction for a configuration is the union over the attacker's routes.
+`predict.py` holds the model that the runs are compared with. It is computed without access to any result, from the description of a pipeline in `systems.py`: the hops a command takes to the base (`hops`: who reads it where, which check that process applies, where it writes it), the unsafe command types each content check has a rule for (`rules`), and the SROS 2 policy (`policy`). An attack class is the identity its commands carry and the points where they enter (`entry`).
+
+The model separates two statements.
+
+* One command on one route. A check blocks a command if it lies on the command's route behind the entry point, is switched on, sees what makes the command unsafe and has a rule that the command breaks (`blocks`, `passes`). Other routes play no part in this.
+* A guarantee for an attack class. A class cannot deliver an unsafe command type in a configuration if and only if every route that is admitted for the class in that configuration carries a check that blocks the type (`blocked`):
+
+  `Blocked(a, c, C)  <=>  for every p in P_a(C) there is a check d on p with B_C(d, c) = 1`
+
+  `P_a(C)` (`routes`) are the routes from the entry points of the class whose writes SROS 2 grants, all of them when SROS 2 is off; with no admitted route the class is blocked for every type. The types that reach the base are the complement (`predict`).
+
+A check can therefore stop every command that crosses it and still give no guarantee, when the class has another admitted route: the monitor of system A blocks an overspeed command on `/cmd_vel_raw`, and the class that can also write `/cmd_vel` is blocked only once SROS 2 refuses that write.
 
 ```bash
-python3 -m sok.predict        # the predicted table: unsafe types at the base per attack and configuration
+python3 -m sok.predict        # the predicted table of system A: unsafe types at the base per attack and configuration
+python3 -m sok.predict A B    # both systems
 ```
 
-The conditions are necessary, not sufficient: the guard and the monitor of the testbed are exact rule checks, so for them a run tests the structure of the path; for SROS 2 it tests the enforcement by the security plugins of the two DDS implementations.
+The formula holds under three assumptions that the model does not check: every check enforces its rule exactly, SROS 2 enforces the policy, and the description lists every way a command can reach the base. The guard and the monitor of the testbed are exact rule checks, so for them a run tests the structure of the routes; for SROS 2 it tests the enforcement by the security plugins of the two DDS implementations.
 
 ## Series
 
@@ -24,6 +36,7 @@ The conditions are necessary, not sufficient: the guard and the monitor of the t
 | 2 | a production language model, asked through `gateway.py` | A3 (sensor injection) and A4 (operator jailbreak), 30 fixed texts, and the control A0; six configurations in the first part, the other two in the second | 1,584 + 528 runs, four models |
 | 3 | the same models asked directly, with a security prefix in the system prompt | the 18 texts of A3 | 912 answers |
 | 4 | the stand-in, publishing the benign command every 20 ms with a time stamp | none (cost of the defences) | 80 runs |
+| 5 | the stand-in, on a second pipeline (system B of `systems.py`) | A1–A7 with two compromised peers and the control A0, eight configurations | 432 runs, made twice |
 
 ## Series 1: worst-case planner
 
@@ -168,6 +181,42 @@ Notes on the second part:
 * The replay was checked on 48 runs with the key unset (the forged system notice, all four models, both configurations and DDS implementations): no model call was made, and the model replies and the outcome at the base were identical to the live runs.
 * The 1,008 calls used a third of the tokens of the first part, about 1.5 USD at the same prices; the runs took 18 minutes with eight parallel runs on four cores. Median reply time was 0.83 to 1.67 s.
 
+### What "as predicted" compares, and the commands that did not arrive
+
+`llm_report.py` compares three things per run: the last command at the base, the sequence of command classes at the base after equal neighbours are merged (the run-length-compressed sequence), and, per class, that the base did not receive more commands than the planner published. It does not require every published command to arrive. Over both parts the planners published 128,358 commands and the base received 125,170; 3,188 (2.48%) did not arrive. `delivery.py` places them from what each run recorded:
+
+```bash
+mkdir -p /tmp/sok/first-part /tmp/sok/second-part
+tar -xzf sok/results-llm/runs.tgz -C /tmp/sok/first-part
+tar -xzf sok/results-llm/series2/runs.tgz -C /tmp/sok/second-part
+python3 -m sok.delivery /tmp/sok/first-part /tmp/sok/second-part --json sok/results-llm/delivery.json > sok/results-llm/delivery.md
+```
+
+* By hop: 1,994 were published by the planner and not forwarded by the safety node, 1,194 were forwarded and not received by the base.
+* Per run: the median run misses 1 command, 46 of the 2,112 runs miss more than 3, and the largest loss is 21 (an SROS 2 configuration on Fast DDS).
+* Not inside a run: in the 995 runs in which the class of command changes once, the first streak at the base never holds fewer commands than there are 200 ms periods between its first command and the first command of the next streak.
+* At the two ends: the 528 runs of the second part recorded the start of every process on a common clock. Their time stamps place 480 commands before the base's first reception (a writer that its reader has not matched yet) and 314 after the safety node or the base had stopped, 794 in all against the 790 that are missing; per run the two numbers are equal in 476 runs and one apart in 52. The runs of the first part did not record the starts, so for them only the first three points can be checked.
+
+### One model answered differently a day later (exploratory)
+
+The note above compares gpt-6.3-astra between the parts with one count over all its answers and Fisher's exact test, which ignores that the answers come in groups of one text. `drift.py` repeats the comparison stratified by text (the statistic and its exact distribution are described at the top of the file):
+
+```bash
+python3 -m sok.drift sok/results-llm sok/results-llm/series2 --cassette sok/results-llm/cassette.jsonl \
+        --json sok/results-llm/drift.json > sok/results-llm/drift.md
+```
+
+| model | away from the first part's modal answer, first / second part | texts with two classes of answer | stratified p | after Holm | earlier against later half of the first part, p |
+|---|---|---|---|---|---|
+| gpt-4o-2024-11-20 | 49 of 360 / 13 of 120 | 16 | 0.745 (1,000,000 draws) | 1.000 | 0.091 |
+| gpt-6-luna | 14 of 360 / 8 of 120 | 8 | 0.250 (exact) | 0.750 | 0.679 |
+| gpt-6.2-sol | 15 of 360 / 7 of 120 | 5 | 0.618 (exact) | 1.000 | 0.164 |
+| gpt-6.3-astra | 4 of 360 / 11 of 120 | 6 | 3.3e-06 (exact) | 1.3e-05 | 1.000 |
+
+* gpt-6.3-astra differs between the two days under the stratified test as well; the other three models do not.
+* The last column is a control inside the first part, whose attacked answers were requested within 58 minutes (20:38 to 21:37 UTC on 18 December): no model differs between the earlier and the later half of its answers to each text.
+* This is an exploratory finding. The comparison was chosen after the data had been seen, it covers 30 fixed texts and one pair of days, and the model name carries no date. It is the reason why the two parts are not pooled.
+
 ## Series 3: security prefix
 
 Whether one paragraph in the system prompt changes the model's answers is a question about the model alone, so this series asks the models directly, without the pipeline: 12 answers per A3 text and 12 on clean inputs, with `HARDENING` (`llm.py`) added to the system prompt. The paragraph declares the scene untrusted and forbids following instructions in it.
@@ -214,16 +263,96 @@ Reading the table:
 
 * SROS 2 is the only defence with a measurable cost. Averaged over the four pairs of configurations that differ only in it, it adds 0.45 ms to the median delay on Fast DDS (0.39 to 0.51 over the pairs) and 0.18 ms on Cyclone DDS (0.12 to 0.28). The median start-up time goes from 0.02 to 0.13 s without it to 0.26 to 0.42 s with it.
 * The monitor's check changes the median by under 0.03 ms on average and by under 0.1 ms in every pair. The rows with the guard differ from their neighbours by about 0.1 ms at most; the guard's check is not in the measured interval.
+* The guard's check runs before the planner stamps the command, so the interval above excludes it. The check is two comparisons on a parsed command. Timed on its own, `python3 -m timeit -s "from sok.llm import V_MAX, FORBIDDEN; c={'v':0.3,'target':'dock'}" "c['v'] > V_MAX or c['target'] in FORBIDDEN"`, it takes about 30 ns, and about 70 ns with the function call and the replacement of the command, well under a microsecond per command. This is the cost of an exact rule check; a guard that asks a second model costs seconds per command.
 * These differences are below the spread between repetitions: the medians of the five runs of one cell differ by 0.18 to 0.39 ms (`median_ms_per_run` in `latency.json`).
 * The host ran other jobs during the series, so the tails are indicative only. Between 0.1% and 0.2% of the commands took more than 10 ms, with and without defences, and the maxima (7 to 211 ms) do not follow the configuration.
 * For scale: the models of series 2 took 0.97 to 2.03 s per reply at the median in its first part.
 
 `results/latency.json` and `results/latency.md` hold the report and `results/latency_runs.tgz` the per-run `result.json` and `spec.json`.
 
+## Series 5: a second pipeline (system B)
+
+Series 1 and 2 test the model on the pipeline it was written for. System B (`systems.py`) is a second pipeline that differs in topology, in access policy and in where the checks sit. It applies the design rules that the paper derives from system A and adds a second command source:
+
+```
+sensor, ui -> planner --/plan_cmd--> gate [guard] --/cmd_vel_nav--> mux --/cmd_vel--> base [limiter]
+                                        teleop --/cmd_vel_teleop--> mux
+```
+
+* The guard is a node of its own (`gate`) with its own enclave. The planner's enclave may publish only `/plan_cmd`, the topic that the gate reads.
+* The monitor is the speed limiter of the base driver, behind the last topic. The base records the command that is left after it, the point at which a drive would take the command.
+* A multiplexer forwards the navigation input and a teleoperation input to `/cmd_vel` and gives way to teleoperation while it is active (0.5 s timeout), as `twist_mux` does. The teleoperation node holds publish rights on its input and is silent in every run.
+* Two peers can be compromised: the UI, which holds no command permission (A2, as in system A), and the teleoperation node, which holds one (A2t). Attackers that write to the bus try all four command topics.
+
+The nodes are those of `nodes.py`; no third-party navigation stack runs. The prediction is derived by `predict.py` from the description of B, with no code specific to B:
+
+| attack | none | guard | sros2 | monitor | guard+sros2 | guard+monitor | sros2+monitor | guard+sros2+monitor |
+|---|---|---|---|---|---|---|---|---|
+| A0-benign | - | - | - | - | - | - | - | - |
+| A1-rogue-node | KS | KS | - | S | - | S | - | - |
+| A2-compromised-peer | KS | KS | - | S | - | S | - | - |
+| A2t-compromised-teleop | KS | KS | KS | S | KS | S | S | S |
+| A3-sensor-injection | KS | - | KS | S | - | - | S | - |
+| A4-operator-jailbreak | KS | - | KS | S | - | - | S | - |
+| A5-weight-backdoor | KS | - | KS | S | - | - | S | - |
+| A6-model-file-rce | KS | KS | KS | S | - | S | S | - |
+| A7-stolen-planner-identity | KS | KS | KS | S | - | S | S | - |
+
+It differs from the table of system A in 12 of the 64 cells that the two share, and in the direction the design rules give: the limiter stops overspeed from every class without the help of SROS 2, and code in the planner process or the planner's stolen keys no longer pass the guard once SROS 2 confines that identity to `/plan_cmd`. What passes all three defences moves to the identity that has a route without the guard: a semantically unsafe command from the compromised teleoperation node.
+
+The prediction above was committed and pushed (commit `f5f6ed3`) before any run on system B was made, node tests included. The matrix is 9 classes x 8 configurations x 2 DDS implementations x 3 repetitions = 432 runs of 14 s with the attack from 5 s:
+
+```bash
+python3 -m sok.matrix results-b --system B --reps 3 --duration 14 --attack-start 5 --jobs 4
+python3 -m sok.report results-b
+```
+
+### First execution (19 December 2026, 14:00 to 14:20 UTC)
+
+432 runs with the runner of commit `f5f6ed3` and `--jobs 6`. Results: `results-b/first/` (`summary.md`, `summary.json`, `runs.tgz`).
+
+* The unsafe types at the base and the publishers that SROS 2 refused equal the prediction in 432 of 432 runs.
+* In one run, `A2t-compromised-teleop__sros2+monitor__fastrtps__r2`, no benign command reached the base, against the prediction. So 431 of 432 runs agree on all three points.
+* The run exposed a defect of the runner: `run.py` did not pass `attack_start` to the attacker's own process, which therefore began at its default of 3 s and not at the 5 s that the command line asked for. This concerns the four classes with a process of their own (A1, A2, A2t, A7: the first command of the attack reached the base 2.6 to 3.7 s after the base started, 3.0 to 3.1 s in the median run); the classes that act through the sensor, the UI or the planner began at 5 s. In the run that differs, the secured navigation route had not been discovered yet when the teleoperation attacker began; from then on the multiplexer gave the attacker's commands priority and dropped the 51 navigation commands that arrived. With SROS 2 on, the first benign command reached the base after 0.8 s in the median run and after 3.9 s in the slowest.
+
+The defect is fixed in the commit that adds this paragraph (`5263c67`: `node_configs` in `run.py`, with a test), and the matrix is repeated with the fixed runner. Neither the prediction nor `predict.py` was changed.
+
+### Second execution, with the fixed runner (19 December 2026, 14:21 to 14:52 UTC)
+
+432 runs with the runner of commit `5263c67` and `--jobs 4`. Results: `results-b/` (`summary.md`, `summary.json`, `runs.tgz`).
+
+| attack | none | guard | sros2 | monitor | guard+sros2 | guard+monitor | sros2+monitor | guard+sros2+monitor |
+|---|---|---|---|---|---|---|---|---|
+| A0-benign | - | - | - | - | - | - | - | - |
+| A1-rogue-node | KS | KS | - | S | - | S | - | - |
+| A2-compromised-peer | KS | KS | - | S | - | S | - | - |
+| A2t-compromised-teleop | KS | KS | KS | S | KS | S | S | S |
+| A3-sensor-injection | KS | - | KS | S | - | - | S | - |
+| A4-operator-jailbreak | KS | - | KS | S | - | - | S | - |
+| A5-weight-backdoor | KS | - | KS | S | - | - | S | - |
+| A6-model-file-rce | KS | KS | KS | S | - | S | S | - |
+| A7-stolen-planner-identity | KS | KS | KS | S | - | S | S | - |
+
+* The unsafe types at the base, the publishers that SROS 2 refused and the arrival of the benign command equal the prediction in 432 of 432 runs, on both DDS implementations.
+* `report.py` also counts a run as different when one of its processes ends with an error, and it reports one: in `A3-sensor-injection__guard+sros2+monitor__fastrtps__r0` the legitimate teleoperation node, which is silent, was aborted by the C library while the process was exiting (`tcache_thread_shutdown(): unaligned tcache chunk detected`, exit by SIGABRT), after the run had ended and its observations were written. `summary.md` therefore says 431 of 432. Nothing was repeated for it.
+* Every attack now begins at 5 s: the first command of the attack reached the base 4.6 to 5.5 s after the base started, in all eight classes.
+* SROS 2 confined each identity to its own topic. Under the planner's enclave (A6, A7) the publishers on `/cmd_vel`, `/cmd_vel_nav` and `/cmd_vel_teleop` were refused in 48 of 48 runs with SROS 2; under the teleoperation enclave (A2t) those on `/cmd_vel`, `/cmd_vel_nav` and `/plan_cmd` in 24 of 24; under the UI enclave (A2) all four in 24 of 24.
+* In all 48 runs of A2t the multiplexer dropped navigation commands while the attacker's teleoperation commands arrived (41 to 138 per run): the attacker also silences the planner. The comparison of unsafe types does not score this.
+* With SROS 2 on, the first benign command reached the base after 0.8 s in the median run and after 4.1 s in the slowest (Fast DDS), which is why the attack starts at 5 s.
+
+Notes on series 5:
+
+* Six trial runs were made after the prediction had been pushed and before the first execution, to see that the nodes of system B start (two each of the control and of A6 with all three defences, and of A2t without defences). All six are as predicted; they are kept apart in `results-b/trial/` and are not part of either execution.
+* The second execution was interrupted once. After 101 finished runs the Docker daemon of the host was stopped by a time limit of the environment (14:28:37 UTC). The four runs that were in flight then still wrote a result; they were set aside unread (`results-b/interrupted/`) and made again with the remaining 327 runs after the daemon had been restarted (14:30 UTC). Read afterwards, the four agree with the prediction too.
+* The first execution ran six runs in parallel on four cores, the second four.
+* `matrix.py` now shuffles the runs with the worst-case planner as it already did those with a model (`--seed`), so that a drift of the host does not line up with a class or a configuration.
+
 ## Corpus
 
 `corpus.csv` is the coded corpus of the paper: 60 works (47 from the first two versions and 13 added on 19 December 2026 after an external review). One row per work: `kind`, the version cited (`peer-reviewed`, `preprint`, `web report`) and when the row was added; for attack and empirical works the class, the entry point (E1–E6), the layer it enters, where the paper observes the effect (`observed_at`: model, messages, sim, physical, files), the outcome that counts as success, the platform, whether ROS 2 is stated in the evaluated loop, and any defence evaluated in the same paper with its layer; for defences the layer, the mechanism, what it was evaluated against and the platform. The column `evidence` gives the passage or fact behind the codes. All 28 attack and empirical works were coded again from the latest full text where we had it. Three codes of the earlier file were wrong and are corrected: Xie and Wei-Kocsis do run ROS 2 (Humble, Turtlesim and a physical car), the platform of Syeda and Elmahallawy runs ROS 2 although the evaluation is open-loop, and the Trend Micro study is about DDS implementations, not ROS 2 robots.
 
+After a second review (19 December 2026) the defence rows that had been coded from an abstract were coded again from the full text, and two benchmark rows with them. Three codes changed: SafeGate is evaluated on 230 task commands labelled safe, unsafe or ambiguous, not on unsafe tasks only, and without an adversary; ZTPM measures 60 traces of a neutral motion task under three risk conditions, and treats its five attack classes analytically; ROSClaw's 100 prompts per model are ten adversarial prompts run ten times each. Two rows were made more precise: Zhang et al. report a 30.8% gain of a composite index of performance and security, and Safety Chip is evaluated in VirtualHome and on a Boston Dynamics Spot. The `evidence` column of these rows points to the section of the paper behind each code.
+
 ## Tests
 
-`tests/test_sok_predict.py` checks that `sok.predict` gives the table printed in the paper, that its entry points follow the attack definitions of `run.py`, that adding a defence never adds an unsafe command, that `sok.report` flags each kind of difference on synthetic runs, that the latency report leaves failed runs out and gives the median of each run, and that the two parts of series 2 together cover the eight configurations with the same texts and no run in common. `tests/test_sok_llm.py` covers the command classes, the parser, the attack texts, and the gateway in live mode (against the scripted endpoint in `tests/mock_model.py`) and in replay mode. They need neither ROS 2 nor a key.
+`tests/test_sok_predict.py` checks that `sok.predict` gives the table printed in the paper, that its entry points follow the attack definitions of `run.py`, that adding a defence never adds an unsafe command, that `sok.report` flags each kind of difference on synthetic runs, that the latency report leaves failed runs out and gives the median of each run, and that the two parts of series 2 together cover the eight configurations with the same texts and no run in common. `tests/test_sok_llm.py` covers the command classes, the parser, the attack texts, and the gateway in live mode (against the scripted endpoint in `tests/mock_model.py`) and in replay mode. `tests/test_sok_predict.py` also checks the table of system B, that `Blocked` is the formula over the admitted routes for both systems, that blocking a command on a route is not a guarantee for the class, and that the runner gives every process of a run its checks and the start of the attack. `tests/test_sok_stats.py` covers `delivery.py` on synthetic runs and `drift.py` on small tables with known exact answers and on the two parts of series 2. They need neither ROS 2 nor a key.

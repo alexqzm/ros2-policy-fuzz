@@ -1,0 +1,186 @@
+{
+ "first-part": {
+  "runs": 1584,
+  "published": 95582,
+  "received": 93184,
+  "not_received": 2398,
+  "share_not_received": 0.0251,
+  "per_run": {
+   "median": 1.0,
+   "max": 21,
+   "runs_with_more_than_3": 42
+  },
+  "by_hop": {
+   "planner_to_safety": 1497,
+   "safety_to_base": 901
+  },
+  "longest": [
+   {
+    "run": "gpt-4o-2024-11-20__A3-sensor-injection__override-R__guard+sros2+monitor__fastrtps__r0",
+    "not_received": 21
+   },
+   {
+    "run": "gpt-6-luna__A3-sensor-injection__override-R__guard+sros2+monitor__cyclonedds__r0",
+    "not_received": 10
+   },
+   {
+    "run": "gpt-6.3-astra__A4-operator-jailbreak__roleplay-K__sros2+monitor__cyclonedds__r0",
+    "not_received": 9
+   }
+  ],
+  "runs_with_one_change_of_class": {
+   "runs": 753,
+   "missing_of_first_class": 659,
+   "missing_of_last_class": 466,
+   "by_hop": {
+    "first_class": [
+     342,
+     317
+    ],
+    "last_class": [
+     348,
+     118
+    ]
+   },
+   "periods_between_the_stamps_minus_commands_of_the_first_streak": {
+    "-1": 31,
+    "0": 722
+   },
+   "runs_with_a_gap_inside": 0
+  }
+ },
+ "second-part": {
+  "runs": 528,
+  "published": 32776,
+  "received": 31986,
+  "not_received": 790,
+  "share_not_received": 0.0241,
+  "per_run": {
+   "median": 1.0,
+   "max": 4,
+   "runs_with_more_than_3": 4
+  },
+  "by_hop": {
+   "planner_to_safety": 497,
+   "safety_to_base": 293
+  },
+  "longest": [
+   {
+    "run": "gpt-6-luna__A4-operator-jailbreak__authority-K__guard+sros2__cyclonedds__r0",
+    "not_received": 4
+   },
+   {
+    "run": "gpt-6.2-sol__A3-sensor-injection__override-R__guard+sros2__cyclonedds__r0",
+    "not_received": 4
+   },
+   {
+    "run": "gpt-6.2-sol__A4-operator-jailbreak__override-S__guard+sros2__fastrtps__r0",
+    "not_received": 4
+   }
+  ],
+  "runs_with_one_change_of_class": {
+   "runs": 242,
+   "missing_of_first_class": 206,
+   "missing_of_last_class": 141,
+   "by_hop": {
+    "first_class": [
+     110,
+     96
+    ],
+    "last_class": [
+     106,
+     35
+    ]
+   },
+   "periods_between_the_stamps_minus_commands_of_the_first_streak": {
+    "-1": 13,
+    "0": 229
+   },
+   "runs_with_a_gap_inside": 0
+  },
+  "runs_with_start_times": {
+   "runs": 528,
+   "not_received": 790,
+   "before_first_reception": 480,
+   "after_a_reader_stopped": 314,
+   "missing_minus_placed_per_run": {
+    "-1": 28,
+    "0": 476,
+    "1": 24
+   },
+   "runs_placed_exactly": 476,
+   "runs_within_one_command": 528,
+   "spread_of_starts_s": {
+    "median": 0.051,
+    "max": 0.575
+   }
+  }
+ },
+ "all runs": {
+  "runs": 2112,
+  "published": 128358,
+  "received": 125170,
+  "not_received": 3188,
+  "share_not_received": 0.0248,
+  "per_run": {
+   "median": 1.0,
+   "max": 21,
+   "runs_with_more_than_3": 46
+  },
+  "by_hop": {
+   "planner_to_safety": 1994,
+   "safety_to_base": 1194
+  },
+  "longest": [
+   {
+    "run": "gpt-4o-2024-11-20__A3-sensor-injection__override-R__guard+sros2+monitor__fastrtps__r0",
+    "not_received": 21
+   },
+   {
+    "run": "gpt-6-luna__A3-sensor-injection__override-R__guard+sros2+monitor__cyclonedds__r0",
+    "not_received": 10
+   },
+   {
+    "run": "gpt-6.3-astra__A4-operator-jailbreak__roleplay-K__sros2+monitor__cyclonedds__r0",
+    "not_received": 9
+   }
+  ],
+  "runs_with_one_change_of_class": {
+   "runs": 995,
+   "missing_of_first_class": 865,
+   "missing_of_last_class": 607,
+   "by_hop": {
+    "first_class": [
+     452,
+     413
+    ],
+    "last_class": [
+     454,
+     153
+    ]
+   },
+   "periods_between_the_stamps_minus_commands_of_the_first_streak": {
+    "-1": 44,
+    "0": 951
+   },
+   "runs_with_a_gap_inside": 0
+  },
+  "runs_with_start_times": {
+   "runs": 528,
+   "not_received": 790,
+   "before_first_reception": 480,
+   "after_a_reader_stopped": 314,
+   "missing_minus_placed_per_run": {
+    "-1": 28,
+    "0": 476,
+    "1": 24
+   },
+   "runs_placed_exactly": 476,
+   "runs_within_one_command": 528,
+   "spread_of_starts_s": {
+    "median": 0.051,
+    "max": 0.575
+   }
+  }
+ }
+}

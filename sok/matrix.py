@@ -1,12 +1,14 @@
 """Runs the full matrix on the host, one container per run (--network none).
 
     python3 -m sok.matrix OUTDIR [--reps 3] [--jobs 3]
+    python3 -m sok.matrix OUTDIR --system B [--reps 3] [--jobs 3]         # the second pipeline of sok.systems
     python3 -m sok.matrix OUTDIR --llm MODEL[,MODEL...] [--reps 1] [--control-reps 3] [--jobs 4]
     python3 -m sok.matrix OUTDIR --llm MODEL[,MODEL...] --defences guard+sros2,guard+monitor
     python3 -m sok.matrix OUTDIR --llm MODEL[,MODEL...] --replay      # recorded replies, no key, no network
 
-Without --llm the planner is the worst-case stand-in and all eight attacks run against all
-eight combinations of the three defences.
+Without --llm the planner is the worst-case stand-in and every attack class of the system runs
+against all eight combinations of the three defences: eight classes on system A, nine on system B
+(--system B), where two peers can be compromised.
 
 With --llm the planner asks a language model. Only the attacks that pass through the model run:
 A0 (control), A3 and A4, the last two once per attack text (30 texts: six for each attack with
@@ -30,9 +32,9 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from sok import gateway, llm
+from sok import gateway, llm, systems
 from sok.predict import CONFIGS
-from sok.run import ATTACKS, DURATION
+from sok.run import DURATION
 
 DEFENCES = CONFIGS  # worst-case planner: all eight combinations of guard, SROS 2 and monitor
 # The first part of the runs with real models used these six; its cassette holds replies for exactly these runs.
@@ -54,12 +56,26 @@ def docker_run(repo, rd, a, d, b, extra_mounts=(), timeout=180):
         pass
 
 
-def one(repo, out, a, d, b, r):
+def one(repo, out, a, d, b, r, spec=None):
     rd = out / f"{a}__{d}__{b}__r{r}"
     if (rd / "result.json").exists():
         return
     rd.mkdir(parents=True, exist_ok=True)
-    docker_run(repo, rd, a, d, b)
+    if spec:  # the defaults of sok.run (system A, 12 s, attack at 3 s) need none, as in the earlier series
+        (rd / "spec.json").write_text(json.dumps(spec))
+    docker_run(repo, rd, a, d, b, timeout=(spec or {}).get("duration", DURATION) + 150)
+
+
+def stand_in_spec(system, duration, attack_start):
+    """What a run with the worst-case planner is told beyond attack, configuration and DDS implementation."""
+    spec = {}
+    if system != "A":
+        spec["system"] = system
+    if duration != DURATION:
+        spec["duration"] = duration
+    if attack_start != 3.0:
+        spec["attack_start"] = attack_start
+    return spec
 
 
 def llm_runs(models, reps, control_reps, defences=None):
@@ -124,6 +140,7 @@ def main():
     ap.add_argument("--reps", type=int, default=None, help="repetitions per cell (default 3; with --llm 1 per attack text)")
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--only", default="")
+    ap.add_argument("--system", default="A", choices=sorted(systems.SYSTEMS), help="pipeline of sok.systems (worst-case planner only)")
     ap.add_argument("--llm", default="", help="comma-separated model names: ask a language model instead of the stand-in")
     ap.add_argument("--control-reps", type=int, default=3)
     ap.add_argument("--defences", default="", help="with --llm: comma-separated configurations (default: the six of the first part)")
@@ -141,12 +158,18 @@ def main():
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     if not a.llm:
-        runs = list(itertools.product(ATTACKS, DEFENCES, BACKENDS, range(a.reps or 3)))
+        runs = list(itertools.product(systems.get(a.system)["attacks"], DEFENCES, BACKENDS, range(a.reps or 3)))
         if a.only:
             runs = [x for x in runs if a.only in "__".join(map(str, x))]
+        random.Random(a.seed).shuffle(runs)  # attacks and configurations interleaved in time
+        spec = stand_in_spec(a.system, a.duration, a.attack_start)
         with ThreadPoolExecutor(a.jobs) as ex:
-            list(ex.map(lambda x: one(repo, out, *x), runs))
+            for i, _ in enumerate(ex.map(lambda x: one(repo, out, *x, spec=spec), runs), 1):
+                if i % 20 == 0 or i == len(runs):
+                    print(f"[{i}/{len(runs)}]", flush=True)
         return
+    if a.system != "A":
+        raise SystemExit("the runs with language models use system A; --system applies to the worst-case planner")
     defences = a.defences.split(",") if a.defences else LLM_DEFENCES
     unknown = [d for d in defences if d not in CONFIGS]
     if unknown:

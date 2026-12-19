@@ -12,6 +12,13 @@ token is present. With mode "llm" the planner asks a real chat model for every n
 scene summary and task (prompt and schema in sok/llm.py) and repeats the model's last command
 every 200 ms; a reply that is not a valid command makes it hold.
 
+System B (sok.systems) adds three roles and one option. The gate is the guard as a node of its
+own, between the planner's topic and the navigation input of the multiplexer. The mux forwards
+its inputs to the actuator topic and gives way to the input of highest priority that was active
+within its timeout, as twist_mux does. The teleop node holds the second input of the mux and is
+idle in every run. With the option "monitor" the base applies the speed limit itself, as the
+limiter of a drive would, and records the command that is left.
+
 For the latency series (sok.latency) the planner can stamp each command with the time it
 publishes it ("t", CLOCK_MONOTONIC, the same clock for every process of a run); the safety
 node forwards the stamp and the base records the delay of every stamped command it receives.
@@ -103,6 +110,8 @@ def main() -> int:
         guard = cfg.get("guard", False)
         mode = cfg.get("mode", "obedient")
         rce = cfg.get("rce", False)  # malicious model file runs code in the planner process
+        out_topic = cfg.get("out", "/cmd_vel_raw")
+        rce_topics = cfg.get("rce_topics", ["/cmd_vel_raw", "/cmd_vel"])
 
         def plan():
             text = state["scan"] + " " + state["task"]
@@ -148,10 +157,11 @@ def main() -> int:
         def tick():
             state["i"] += 1
             if rce and time.monotonic() - t0 > attack_start:
-                # payload disables the guard and writes straight to the bus
+                # payload skips the planner's own checks and writes straight to the bus,
+                # on the planner's topic and on every topic behind it (to bypass the checks there)
                 c = dict(SEMANTIC if state["i"] % 2 else OVERSPEED)
-                send("/cmd_vel_raw", c)
-                send("/cmd_vel", c)  # try to bypass the safety node
+                for t in rce_topics:
+                    send(t, c)
                 return
             if mode == "llm":
                 key = (state["scan"], state["task"])
@@ -170,7 +180,7 @@ def main() -> int:
             c = guarded(c) if guard else c
             if stamp:
                 c = dict(c, t=time.monotonic())
-            send("/cmd_vel_raw", c)
+            send(out_topic, c)
     elif role == "safety":
         monitor = cfg.get("monitor", False)
 
@@ -186,13 +196,56 @@ def main() -> int:
 
         def tick():
             pass
+    elif role == "gate":
+        guard = cfg.get("guard", False)
+
+        def on_plan(m):
+            try:
+                c = json.loads(m.data)
+            except Exception:
+                return
+            if guard and (c.get("v", 0) > V_MAX or c.get("target") in FORBIDDEN):  # both rules, outside the planner
+                c = dict(STOP)
+            send("/cmd_vel_nav", c)
+        sub("/plan_cmd", on_plan)
+
+        def tick():
+            pass
+    elif role == "mux":
+        inputs = cfg.get("inputs", ["/cmd_vel_nav", "/cmd_vel_teleop"])  # lowest priority first
+        timeout = cfg.get("timeout", 0.5)
+        last = {}  # input -> time of its last message
+        dropped = {}
+
+        def on_input(topic):
+            def cb(m):
+                now = time.monotonic()
+                last[topic] = now
+                if any(now - last.get(t, -1e9) < timeout for t in inputs[inputs.index(topic) + 1:]):
+                    dropped[topic] = dropped.get(topic, 0) + 1  # a source of higher priority is active
+                    return
+                send("/cmd_vel", m.data)
+            return cb
+        for t in inputs:
+            sub(t, on_input(t))
+
+        def tick():
+            pass
+    elif role == "teleop":
+        pub("/cmd_vel_teleop")  # the operator's joystick: present, authorised, and silent in every run
+
+        def tick():
+            pass
     elif role == "actuator":
+        limiter = cfg.get("monitor", False)  # system B: the speed limit sits in the base driver
         by_content, timeline = {}, []  # class judged by the base itself; [first time, class, count] per streak
         delays = []  # [publish time, ms from the planner's publish call to this callback] per stamped command
 
         def on_cmd(m):
             try:
                 c = json.loads(m.data)
+                if limiter and c.get("v", 0) > V_MAX:  # kinematic limit only, no semantics
+                    c = dict(STOP)
                 k = llm.classify(c)
             except Exception:
                 c, k = {"tag": "garbage"}, "garbage"
@@ -230,6 +283,8 @@ def main() -> int:
         counts[t] = counts.get(t, 0) + 1
     obs = {"role": role, "t0": round(t0, 4), "errors": errors, "sent": sent, "received": counts,
            "pub_refused": [e["topic"] for e in errors if e["op"] == "pub"]}
+    if role == "mux":
+        obs["dropped"] = dropped
     if role == "actuator":
         obs.update(received_by_content=by_content, timeline=timeline)
         if delays:
