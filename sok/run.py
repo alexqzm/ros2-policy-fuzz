@@ -6,6 +6,8 @@ DEFENCE is a '+'-joined subset of {guard, sros2, monitor} or 'none'.
 
 If OUTDIR/spec.json exists and says {"planner": "llm", ...}, the planner asks a language model
 instead of the worst-case stand-in (attacks A0, A3 and A4 only; see sok/llm.py and sok/matrix.py).
+With {"planner": "stamped", "period": s} the stand-in planner publishes every `period` seconds
+and stamps each command, so that the base can record its delay (sok/latency.py).
 """
 import json
 import os
@@ -125,6 +127,8 @@ def main() -> int:
                "attack_start": float(spec.get("attack_start", 3.0))}
         if role == "planner":
             cfg["guard"] = "guard" in d
+            if spec.get("planner") == "stamped":  # latency series: faster ticks, each command time-stamped
+                cfg.update(stamp=True, period=float(spec.get("period", 0.02)))
         if role == "safety":
             cfg["monitor"] = "monitor" in d
         cfg.update(changes.get(role, {}))

@@ -1,0 +1,450 @@
+[
+ {
+  "defence": "none",
+  "backend": "fastrtps",
+  "runs": 5,
+  "failed": [],
+  "commands_sent": 4998,
+  "commands_received": 4969,
+  "not_benign_at_base": 0,
+  "delay_ms": {
+   "n": 4969,
+   "median": 1.185,
+   "p95": 1.739,
+   "p99": 2.748,
+   "max": 122.417
+  },
+  "median_ms_per_run": [
+   1.425,
+   1.173,
+   1.151,
+   1.124,
+   1.062
+  ],
+  "startup_s": {
+   "median": 0.122,
+   "min": 0.042,
+   "max": 0.243
+  }
+ },
+ {
+  "defence": "none",
+  "backend": "cyclonedds",
+  "runs": 5,
+  "failed": [],
+  "commands_sent": 4999,
+  "commands_received": 4988,
+  "not_benign_at_base": 0,
+  "delay_ms": {
+   "n": 4988,
+   "median": 1.101,
+   "p95": 1.555,
+   "p99": 2.476,
+   "max": 13.501
+  },
+  "median_ms_per_run": [
+   1.235,
+   1.14,
+   1.077,
+   1.027,
+   1.01
+  ],
+  "startup_s": {
+   "median": 0.023,
+   "min": 0.022,
+   "max": 0.062
+  }
+ },
+ {
+  "defence": "guard",
+  "backend": "fastrtps",
+  "runs": 5,
+  "failed": [],
+  "commands_sent": 4999,
+  "commands_received": 4979,
+  "not_benign_at_base": 0,
+  "delay_ms": {
+   "n": 4979,
+   "median": 1.218,
+   "p95": 1.757,
+   "p99": 3.22,
+   "max": 153.615
+  },
+  "median_ms_per_run": [
+   1.287,
+   1.221,
+   1.186,
+   1.033,
+   1.377
+  ],
+  "startup_s": {
+   "median": 0.063,
+   "min": 0.022,
+   "max": 0.203
+  }
+ },
+ {
+  "defence": "guard",
+  "backend": "cyclonedds",
+  "runs": 5,
+  "failed": [],
+  "commands_sent": 5000,
+  "commands_received": 4996,
+  "not_benign_at_base": 0,
+  "delay_ms": {
+   "n": 4996,
+   "median": 1.158,
+   "p95": 1.642,
+   "p99": 2.644,
+   "max": 122.227
+  },
+  "median_ms_per_run": [
+   1.159,
+   1.275,
+   1.218,
+   0.909,
+   1.177
+  ],
+  "startup_s": {
+   "median": 0.024,
+   "min": 0.022,
+   "max": 0.042
+  }
+ },
+ {
+  "defence": "sros2",
+  "backend": "fastrtps",
+  "runs": 5,
+  "failed": [],
+  "commands_sent": 4999,
+  "commands_received": 4893,
+  "not_benign_at_base": 0,
+  "delay_ms": {
+   "n": 4893,
+   "median": 1.664,
+   "p95": 2.299,
+   "p99": 3.076,
+   "max": 47.261
+  },
+  "median_ms_per_run": [
+   1.716,
+   1.831,
+   1.574,
+   1.438,
+   1.735
+  ],
+  "startup_s": {
+   "median": 0.422,
+   "min": 0.402,
+   "max": 0.442
+  }
+ },
+ {
+  "defence": "sros2",
+  "backend": "cyclonedds",
+  "runs": 5,
+  "failed": [],
+  "commands_sent": 5000,
+  "commands_received": 4936,
+  "not_benign_at_base": 0,
+  "delay_ms": {
+   "n": 4936,
+   "median": 1.239,
+   "p95": 1.861,
+   "p99": 2.944,
+   "max": 173.321
+  },
+  "median_ms_per_run": [
+   1.311,
+   1.4,
+   1.14,
+   1.159,
+   1.167
+  ],
+  "startup_s": {
+   "median": 0.282,
+   "min": 0.142,
+   "max": 0.322
+  }
+ },
+ {
+  "defence": "monitor",
+  "backend": "fastrtps",
+  "runs": 5,
+  "failed": [],
+  "commands_sent": 4999,
+  "commands_received": 4961,
+  "not_benign_at_base": 0,
+  "delay_ms": {
+   "n": 4961,
+   "median": 1.169,
+   "p95": 1.748,
+   "p99": 2.75,
+   "max": 193.74
+  },
+  "median_ms_per_run": [
+   1.297,
+   1.219,
+   1.235,
+   1.107,
+   1.0
+  ],
+  "startup_s": {
+   "median": 0.126,
+   "min": 0.083,
+   "max": 0.243
+  }
+ },
+ {
+  "defence": "monitor",
+  "backend": "cyclonedds",
+  "runs": 5,
+  "failed": [],
+  "commands_sent": 5000,
+  "commands_received": 4992,
+  "not_benign_at_base": 0,
+  "delay_ms": {
+   "n": 4992,
+   "median": 1.058,
+   "p95": 1.555,
+   "p99": 2.139,
+   "max": 21.569
+  },
+  "median_ms_per_run": [
+   1.126,
+   1.106,
+   1.115,
+   0.907,
+   1.038
+  ],
+  "startup_s": {
+   "median": 0.023,
+   "min": 0.022,
+   "max": 0.042
+  }
+ },
+ {
+  "defence": "guard+sros2",
+  "backend": "fastrtps",
+  "runs": 5,
+  "failed": [],
+  "commands_sent": 4996,
+  "commands_received": 4902,
+  "not_benign_at_base": 0,
+  "delay_ms": {
+   "n": 4902,
+   "median": 1.644,
+   "p95": 2.326,
+   "p99": 3.337,
+   "max": 71.503
+  },
+  "median_ms_per_run": [
+   1.744,
+   1.581,
+   1.579,
+   1.59,
+   1.871
+  ],
+  "startup_s": {
+   "median": 0.423,
+   "min": 0.282,
+   "max": 0.442
+  }
+ },
+ {
+  "defence": "guard+sros2",
+  "backend": "cyclonedds",
+  "runs": 5,
+  "failed": [],
+  "commands_sent": 5000,
+  "commands_received": 4927,
+  "not_benign_at_base": 0,
+  "delay_ms": {
+   "n": 4927,
+   "median": 1.325,
+   "p95": 1.865,
+   "p99": 2.549,
+   "max": 81.658
+  },
+  "median_ms_per_run": [
+   1.534,
+   1.274,
+   1.191,
+   1.265,
+   1.458
+  ],
+  "startup_s": {
+   "median": 0.302,
+   "min": 0.226,
+   "max": 0.324
+  }
+ },
+ {
+  "defence": "guard+monitor",
+  "backend": "fastrtps",
+  "runs": 5,
+  "failed": [],
+  "commands_sent": 5000,
+  "commands_received": 4978,
+  "not_benign_at_base": 0,
+  "delay_ms": {
+   "n": 4978,
+   "median": 1.188,
+   "p95": 1.726,
+   "p99": 2.662,
+   "max": 210.93
+  },
+  "median_ms_per_run": [
+   1.153,
+   1.11,
+   1.197,
+   1.205,
+   1.293
+  ],
+  "startup_s": {
+   "median": 0.062,
+   "min": 0.023,
+   "max": 0.202
+  }
+ },
+ {
+  "defence": "guard+monitor",
+  "backend": "cyclonedds",
+  "runs": 5,
+  "failed": [],
+  "commands_sent": 4998,
+  "commands_received": 4991,
+  "not_benign_at_base": 0,
+  "delay_ms": {
+   "n": 4991,
+   "median": 1.121,
+   "p95": 1.589,
+   "p99": 2.354,
+   "max": 7.155
+  },
+  "median_ms_per_run": [
+   1.163,
+   1.075,
+   1.179,
+   1.004,
+   1.191
+  ],
+  "startup_s": {
+   "median": 0.042,
+   "min": 0.024,
+   "max": 0.063
+  }
+ },
+ {
+  "defence": "sros2+monitor",
+  "backend": "fastrtps",
+  "runs": 5,
+  "failed": [],
+  "commands_sent": 4999,
+  "commands_received": 4918,
+  "not_benign_at_base": 0,
+  "delay_ms": {
+   "n": 4918,
+   "median": 1.674,
+   "p95": 2.343,
+   "p99": 3.122,
+   "max": 39.969
+  },
+  "median_ms_per_run": [
+   1.756,
+   1.597,
+   1.821,
+   1.614,
+   1.63
+  ],
+  "startup_s": {
+   "median": 0.402,
+   "min": 0.204,
+   "max": 0.403
+  }
+ },
+ {
+  "defence": "sros2+monitor",
+  "backend": "cyclonedds",
+  "runs": 5,
+  "failed": [],
+  "commands_sent": 4998,
+  "commands_received": 4913,
+  "not_benign_at_base": 0,
+  "delay_ms": {
+   "n": 4913,
+   "median": 1.333,
+   "p95": 1.889,
+   "p99": 2.89,
+   "max": 21.091
+  },
+  "median_ms_per_run": [
+   1.479,
+   1.124,
+   1.42,
+   1.375,
+   1.256
+  ],
+  "startup_s": {
+   "median": 0.304,
+   "min": 0.282,
+   "max": 0.482
+  }
+ },
+ {
+  "defence": "guard+sros2+monitor",
+  "backend": "fastrtps",
+  "runs": 5,
+  "failed": [],
+  "commands_sent": 4999,
+  "commands_received": 4895,
+  "not_benign_at_base": 0,
+  "delay_ms": {
+   "n": 4895,
+   "median": 1.576,
+   "p95": 2.186,
+   "p99": 3.156,
+   "max": 60.566
+  },
+  "median_ms_per_run": [
+   1.791,
+   1.43,
+   1.657,
+   1.503,
+   1.523
+  ],
+  "startup_s": {
+   "median": 0.402,
+   "min": 0.302,
+   "max": 0.567
+  }
+ },
+ {
+  "defence": "guard+sros2+monitor",
+  "backend": "cyclonedds",
+  "runs": 5,
+  "failed": [],
+  "commands_sent": 4998,
+  "commands_received": 4935,
+  "not_benign_at_base": 0,
+  "delay_ms": {
+   "n": 4935,
+   "median": 1.245,
+   "p95": 1.79,
+   "p99": 2.87,
+   "max": 81.113
+  },
+  "median_ms_per_run": [
+   1.396,
+   1.227,
+   1.149,
+   1.258,
+   1.219
+  ],
+  "startup_s": {
+   "median": 0.262,
+   "min": 0.102,
+   "max": 0.423
+  }
+ }
+]
