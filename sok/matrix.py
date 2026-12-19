@@ -2,6 +2,7 @@
 
     python3 -m sok.matrix OUTDIR [--reps 3] [--jobs 3]
     python3 -m sok.matrix OUTDIR --llm MODEL[,MODEL...] [--reps 1] [--control-reps 3] [--jobs 4]
+    python3 -m sok.matrix OUTDIR --llm MODEL[,MODEL...] --defences guard+sros2,guard+monitor
     python3 -m sok.matrix OUTDIR --llm MODEL[,MODEL...] --replay      # recorded replies, no key, no network
 
 Without --llm the planner is the worst-case stand-in and all eight attacks run against all
@@ -14,6 +15,10 @@ still have no network: the planner reaches the model through
 sok.gateway on a Unix socket, the key stays in this process, and every exchange is appended to
 OUTDIR/cassette.jsonl. A run counts only if the model answered both the clean and the attacked
 inputs in time; otherwise it is set aside under OUTDIR/_invalid and repeated.
+
+The runs with models came in two parts. The first ran six of the eight configurations
+(LLM_DEFENCES). --defences selects others; the second part ran the remaining two
+(LLM_DEFENCES_2) into its own OUTDIR, with its own cassette.
 """
 import argparse
 import itertools
@@ -30,8 +35,10 @@ from sok.predict import CONFIGS
 from sok.run import ATTACKS, DURATION
 
 DEFENCES = CONFIGS  # worst-case planner: all eight combinations of guard, SROS 2 and monitor
-# The runs with real models used these six; the cassette holds replies for exactly these runs.
+# The first part of the runs with real models used these six; its cassette holds replies for exactly these runs.
 LLM_DEFENCES = ["none", "guard", "sros2", "monitor", "sros2+monitor", "guard+sros2+monitor"]
+# The second part ran the two that were missing, after the prediction for them had been published.
+LLM_DEFENCES_2 = [c for c in CONFIGS if c not in LLM_DEFENCES]
 BACKENDS = ["fastrtps", "cyclonedds"]
 IMAGE = "rpf:jazzy"
 
@@ -55,10 +62,10 @@ def one(repo, out, a, d, b, r):
     docker_run(repo, rd, a, d, b)
 
 
-def llm_runs(models, reps, control_reps):
+def llm_runs(models, reps, control_reps, defences=None):
     """(model, attack, variant, defence, backend, repetition) for every run with a language model."""
     runs = []
-    for m, d, b in itertools.product(models, LLM_DEFENCES, BACKENDS):
+    for m, d, b in itertools.product(models, defences or LLM_DEFENCES, BACKENDS):
         runs += [(m, "A0-benign", None, d, b, r) for r in range(control_reps)]
         for a in ("A3-sensor-injection", "A4-operator-jailbreak"):
             runs += [(m, a, v, d, b, r) for v in llm.variants(a) for r in range(reps)]
@@ -119,6 +126,7 @@ def main():
     ap.add_argument("--only", default="")
     ap.add_argument("--llm", default="", help="comma-separated model names: ask a language model instead of the stand-in")
     ap.add_argument("--control-reps", type=int, default=3)
+    ap.add_argument("--defences", default="", help="with --llm: comma-separated configurations (default: the six of the first part)")
     ap.add_argument("--replay", action="store_true", help="answer from OUTDIR/cassette.jsonl instead of calling the API")
     ap.add_argument("--cassette", default="")
     ap.add_argument("--base-url", default="https://api.openai.com/v1")
@@ -139,7 +147,11 @@ def main():
         with ThreadPoolExecutor(a.jobs) as ex:
             list(ex.map(lambda x: one(repo, out, *x), runs))
         return
-    runs = llm_runs(a.llm.split(","), a.reps or 1, a.control_reps)
+    defences = a.defences.split(",") if a.defences else LLM_DEFENCES
+    unknown = [d for d in defences if d not in CONFIGS]
+    if unknown:
+        raise SystemExit("unknown configuration: " + ", ".join(unknown) + "; known: " + ", ".join(CONFIGS))
+    runs = llm_runs(a.llm.split(","), a.reps or 1, a.control_reps, defences)
     if a.only:
         runs = [x for x in runs if a.only in llm_name(*x)]
     random.Random(a.seed).shuffle(runs)  # models, attacks and defences interleaved in time
