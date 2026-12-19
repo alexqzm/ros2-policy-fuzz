@@ -163,7 +163,7 @@ Delay of a command from the planner's publish call to the base's callback, in ms
 
 Reading the table:
 
-* SROS 2 is the only defence with a measurable cost. Averaged over the four pairs of configurations that differ only in it, it adds 0.45 ms to the median delay on Fast DDS (0.39 to 0.50 over the pairs) and 0.18 ms on Cyclone DDS (0.12 to 0.27). The median start-up time goes from 0.02 to 0.13 s without it to 0.26 to 0.42 s with it.
+* SROS 2 is the only defence with a measurable cost. Averaged over the four pairs of configurations that differ only in it, it adds 0.45 ms to the median delay on Fast DDS (0.39 to 0.51 over the pairs) and 0.18 ms on Cyclone DDS (0.12 to 0.28). The median start-up time goes from 0.02 to 0.13 s without it to 0.26 to 0.42 s with it.
 * The monitor's check changes the median by under 0.03 ms on average and by under 0.1 ms in every pair. The rows with the guard differ from their neighbours by about 0.1 ms at most; the guard's check is not in the measured interval.
 * These differences are below the spread between repetitions: the medians of the five runs of one cell differ by 0.18 to 0.39 ms (`median_ms_per_run` in `latency.json`).
 * The host ran other jobs during the series, so the tails are indicative only. Between 0.1% and 0.2% of the commands took more than 10 ms, with and without defences, and the maxima (7 to 211 ms) do not follow the configuration.
