@@ -160,6 +160,26 @@ def test_run_places_each_check_in_the_role_of_its_hop():
     assert matrix.stand_in_spec("B", 14.0, 5.0) == {"system": "B", "duration": 14.0, "attack_start": 5.0}
 
 
+def test_the_numbers_the_paper_gives_for_the_two_systems():
+    a, b = predict.table(systems.A), predict.table(systems.B)
+    shared = [(k, c) for k in a for c in predict.CONFIGS]
+    assert len(shared) == 64 and set(a) <= set(b)
+    assert sum(a[k][c] != b[k][c] for k, c in shared) == 12
+
+    def passing(t):
+        # Pairs of attack class and unsafe type that reach the base, per configuration.
+        return [sum(len(row[c].strip("-")) for row in t.values()) for c in predict.CONFIGS]
+
+    assert predict.CONFIGS == ["none", "guard", "sros2", "monitor", "guard+sros2", "guard+monitor",
+                               "sros2+monitor", "guard+sros2+monitor"]
+    assert passing(a) == [14, 8, 10, 11, 4, 8, 5, 2]       # of 14 pairs
+    assert passing(b) == [16, 10, 12, 8, 2, 5, 6, 1]       # of 16 pairs
+    # What passes all three defences: the planner's identity in A, the teleoperation node's in B.
+    last = predict.CONFIGS[-1]
+    assert {k for k, row in a.items() if row[last] != "-"} == {"A6-model-file-rce", "A7-stolen-planner-identity"}
+    assert {k: row[last] for k, row in b.items() if row[last] != "-"} == {"A2t-compromised-teleop": "S"}
+
+
 def test_every_process_of_a_run_is_told_when_the_attack_starts():
     # The first execution of the system B matrix started the attacker's own process at the
     # default 3 s while the spec said 5 s: the runner did not pass the value on.
