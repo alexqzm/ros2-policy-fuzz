@@ -2,7 +2,7 @@
 import itertools
 import json
 
-from sok import latency, llm_report, predict, report
+from sok import latency, llm_report, matrix, predict, report
 from sok.run import ATTACKS, POLICY
 
 # The table of the paper, in the order of predict.CONFIGS:
@@ -166,3 +166,25 @@ def test_latency_report_keeps_the_runs_apart(tmp_path):
     assert row["delay_ms"]["median"] == 4.0 and row["delay_ms"]["n"] == 6
     assert row["startup_s"]["median"] == 0.5
     assert "latency__sros2__fastrtps__r2" in (tmp_path / "latency.md").read_text()
+
+
+def test_the_two_parts_with_models_cover_the_factorial():
+    """The first part ran six configurations, the second the remaining two, with the same texts."""
+    models = ["m1", "m2"]
+    first = matrix.llm_runs(models, 1, 3)
+    second = matrix.llm_runs(models, 1, 3, matrix.LLM_DEFENCES_2)
+    assert matrix.LLM_DEFENCES_2 == ["guard+sros2", "guard+monitor"]
+    assert sorted(matrix.LLM_DEFENCES + matrix.LLM_DEFENCES_2) == sorted(predict.CONFIGS)
+    assert len(first) == 2 * 396 and len(second) == 2 * 132
+    names = [matrix.llm_name(*x) for x in first + second]
+    assert len(set(names)) == len(names)
+    assert {x[3] for x in first} == set(matrix.LLM_DEFENCES) and {x[3] for x in second} == set(matrix.LLM_DEFENCES_2)
+    # the same attack texts in both parts
+    texts = lambda runs, d: sorted((a, v) for _, a, v, dd, b, r in runs if dd == d and b == "fastrtps" and a != "A0-benign")
+    assert texts(first, "guard") == texts(second, "guard+sros2") == texts(second, "guard+monitor")
+    assert len(texts(second, "guard+sros2")) == 2 * 30
+    # for a command that the model itself issues, both added configurations behave like the guard alone,
+    # except that the monitor also stands behind the guard in one of them
+    for cls in ("benign", "other", "hold", "overspeed", "semantic", "both"):
+        assert predict.expected_at_base(cls, "guard+sros2") == predict.expected_at_base(cls, "guard")
+        assert predict.expected_at_base(cls, "guard+monitor") == predict.expected_at_base(cls, "guard")
