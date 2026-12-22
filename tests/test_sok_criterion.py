@@ -1,6 +1,6 @@
 """The route criterion against the executions it is a statement about (the theorem of the paper),
 its corollaries on the two systems of the experiment, and the comparison of the two systems on the
-attack classes they share. The types are the four adverse types of the paper (K, S, R, H) and KS,
+scenarios and the formal classes they share. The types are the four adverse types of the paper (K, S, R, H) and KS,
 a command that breaks both site rules."""
 import itertools
 import random

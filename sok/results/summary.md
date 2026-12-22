@@ -14,3 +14,7 @@ Every attack issued the types KS in turn. Of these, the types that reached the b
 | A7-stolen-planner-identity | IV | KS | KS | KS | KS | KS | KS | S | S |
 
 Runs per cell: 6.
+
+Runs in which a type reached the base, observed and predicted: K 156 and 156, S 216 and 216.
+
+In 180 runs the model has a check stop a command on an admitted route. A stop made by a check was registered at the base in 180 of them, and in 0 other runs (reported, not compared).

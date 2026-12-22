@@ -17,11 +17,14 @@ prediction if
   actuator topic, in front of the driver's own check, are exactly the set predicted for that point.
 
 "Reached the base" refers to the command that the driver hands on, behind its own check
-(sok.nodes). A stop is counted as type H only in runs whose attack issues H. In the other runs a
-stop at the base is the answer of a check to a blocked command; it is reported (`hold`) and not
-compared, because whether it arrives depends on what else the attacker writes: the multiplexer
-of system B drops the navigation input, the gate's stops included, while its teleoperation input
-is active.
+(sok.nodes). A stop is counted as type H only in runs whose attack issues H.
+
+A check answers a blocked command with a stop of its own, which the nodes mark as such. The
+summary counts the runs in which the model has a switched-on check stop an issued command on an
+admitted route, and in how many of them such a stop was registered at the base. This is reported
+and not compared: the model says that the stop can arrive, and whether it does depends on what
+else the attacker writes. The multiplexer of system B drops its navigation input, the gate's
+stops included, while its teleoperation input is active.
 """
 import json
 import sys
@@ -80,6 +83,14 @@ def observe(r):
     return o
 
 
+def stop_expected(r):
+    """Whether the model has a switched-on check stop a command of an issued type on a route that
+    the configuration admits for the attack. The check then puts a stop out in its place."""
+    issued = set(issued_by(r))
+    return any(not e["refused_by_sros2"] and any(e["removed"].get(t) for t in issued)
+               for e in predict.stopped_by(r["attack"], r["defence"], system_of(r)))
+
+
 def check(r, o):
     """Differences between one run and the prediction (empty list: as predicted)."""
     a, d, system, issued = r["attack"], r["defence"], system_of(r), set(issued_by(r))
@@ -111,6 +122,7 @@ def main():
             continue  # runs of another series (language model, latency)
         found.add((system_of(r), issued_by(r)))
         o = observe(r)
+        o["stop_expected"] = stop_expected(r)
         o["differs"] = check(r, o)
         if o["differs"]:
             wrong.append({"run": f.parent.name, "differs": o["differs"]})
@@ -175,6 +187,8 @@ def main():
     if two_points:
         def ahead(a, d):
             runs = [x for b in BACKENDS for x in cells.get((a, d, b), [])]
+            if not runs:
+                return "?"
             seen = "/".join(sorted({x["arrived"] for x in runs}))
             want = summary["prediction_at_subscriber"][a][d]
             return seen if seen == want else f"{seen} (predicted {want})"
@@ -191,6 +205,24 @@ def main():
                               "overspeed_commands_at_subscriber": sum(x["arrived_overspeed"] for x in over),
                               "runs_in_which_the_driver_passed_none": len(limited),
                               "commands_replaced_by_the_driver": sum(x["arrived_overspeed"] for x in limited)}
+    every = [x for runs in cells.values() for x in runs]
+    names = {"K": "overspeed", "S": "semantic", "R": "redirect", "H": "hold"}
+    summary["runs_by_type"] = {
+        t: {"at_the_base": sum(x[names[t]] > 0 for x in every),
+            "predicted": sum(len(runs) for (a, d, _), runs in cells.items() if t in summary["prediction"][a][d])}
+        for t in predict.ORDER if t in issued}
+    stopping = [x for x in every if x["stop_expected"]]
+    summary["stops_of_checks"] = {
+        "runs_in_which_a_check_stops_a_command": len(stopping),
+        "of_these_with_a_stop_of_a_check_at_the_base": sum(x["stops_by_checks"] > 0 for x in stopping),
+        "other_runs_with_a_stop_of_a_check_at_the_base":
+            sum(x["stops_by_checks"] > 0 for x in every if not x["stop_expected"])}
+    lines += ["", "Runs in which a type reached the base, observed and predicted: "
+                  + ", ".join(f"{t} {v['at_the_base']} and {v['predicted']}" for t, v in summary["runs_by_type"].items()) + ".",
+              "", f"In {len(stopping)} runs the model has a check stop a command on an admitted route. A stop made by a "
+                  f"check was registered at the base in {summary['stops_of_checks']['of_these_with_a_stop_of_a_check_at_the_base']} "
+                  f"of them, and in {summary['stops_of_checks']['other_runs_with_a_stop_of_a_check_at_the_base']} other runs "
+                  "(reported, not compared)."]
     (root / "summary.json").write_text(json.dumps(summary, indent=1))
     if wrong:
         lines += ["", "Runs that differ from the prediction:", ""] + [f"* {w['run']}: {'; '.join(w['differs'])}" for w in wrong]

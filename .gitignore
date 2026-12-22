@@ -35,6 +35,7 @@ results*/
 !/sok/results/
 !/sok/results-llm/
 !/sok/results-b/
+!/sok/results-types/
 docker/extra-ca.crt
 scii/out/
 corpus_private2_gen/

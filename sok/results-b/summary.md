@@ -16,6 +16,10 @@ Every attack issued the types KS in turn. Of these, the types that reached the b
 
 Runs per cell: 6.
 
+Runs in which a type reached the base, observed and predicted: K 120 and 120, S 240 and 240.
+
+In 246 runs the model has a check stop a command on an admitted route. A stop made by a check was registered at the base in 221 of them, and in 0 other runs (reported, not compared).
+
 Runs that differ from the prediction:
 
 * A3-sensor-injection__guard+sros2+monitor__fastrtps__r0: roles that failed: ['teleop']

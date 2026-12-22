@@ -7,9 +7,9 @@
     python3 -m sok.matrix OUTDIR --llm MODEL[,MODEL...] --defences guard+sros2,guard+monitor
     python3 -m sok.matrix OUTDIR --llm MODEL[,MODEL...] --replay      # recorded replies, no key, no network
 
-Without --llm the planner is the worst-case stand-in and every attack class of the system runs
-against all eight combinations of the three defences: eight classes on system A, nine on system B
-(--system B), where two peers can be compromised. Every attack sends the two safety types K and
+Without --llm the planner is the worst-case stand-in and every scenario of the system runs
+against all eight combinations of the three defences: eight scenarios on system A (A1 to A7 and
+the control), nine on system B (--system B), where two peers can be compromised. Every attack sends the two safety types K and
 S in turn, or the types named by --types (R: a redirect to an allowed waypoint, H: a stop).
 
 With --llm the planner asks a language model. Only the attacks that pass through the model run:

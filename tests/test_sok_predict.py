@@ -299,7 +299,7 @@ def test_the_numbers_the_paper_gives_for_the_two_systems():
     assert sum(a[k][c] != b[k][c] for k, c in shared) == 12
 
     def passing(t):
-        # Pairs of attack class and unsafe type that reach the base, per configuration.
+        # Pairs of scenario and safety type that reach the base, per configuration.
         return [sum(len(row[c].strip("-")) for row in t.values()) for c in predict.CONFIGS]
 
     assert predict.CONFIGS == ["none", "guard", "sros2", "monitor", "guard+sros2", "guard+monitor",
@@ -488,6 +488,23 @@ def test_report_on_runs_with_four_types_and_two_points():
     assert differs(gate) == []                                                    # the gate stopped K and S before the driver
     old = _run(a7, "sros2+monitor", {"benign": 20, "semantic": 23, "hold": 23}, refused, system="B")
     assert differs(old) == [] and "arrived" not in report.observe(old)             # runs of December 2026: one record
+
+
+def test_report_says_where_a_check_stops_a_command():
+    """A check puts a stop out where it blocks an issued type on a route that the configuration admits."""
+    def stops(attack, config, system="A", types=None):
+        return report.stop_expected(_run(attack, config, {}, system=system, types=types))
+
+    a1, a3, a7 = "A1-rogue-node", "A3-sensor-injection", "A7-stolen-planner-identity"
+    assert not stops(a3, "none") and not stops(a3, "sros2")
+    assert stops(a3, "guard") and stops(a3, "monitor")
+    assert not stops(a1, "guard")                 # a writer to the bus does not cross the guard
+    assert stops(a1, "monitor")                   # its commands on /cmd_vel_raw cross the monitor
+    assert not stops(a1, "sros2+monitor")         # no admitted route: nothing is there to stop
+    assert stops(a7, "sros2+monitor")             # the planner's identity keeps the route through the monitor
+    assert stops(a3, "guard", types="KSRH") and not stops(a3, "none", types="KSRH")   # no check stops R or H
+    count = lambda system: sum(stops(a, c, system) for a in systems.get(system)["attacks"] for c in predict.CONFIGS)
+    assert (count("A"), count("B")) == (30, 41)
 
 
 def test_llm_report_uses_the_same_model():
