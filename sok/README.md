@@ -26,7 +26,30 @@ python3 -m sok.predict        # the predicted table of system A: unsafe types at
 python3 -m sok.predict A B    # both systems
 ```
 
-The formula holds under three assumptions that the model does not check: every check enforces its rule exactly, SROS 2 enforces the policy, and the description lists every way a command can reach the base. The guard and the monitor of the testbed are exact rule checks, so for them a run tests the structure of the routes; for SROS 2 it tests the enforcement by the security plugins of the two DDS implementations.
+### The formula as a theorem, and its premises
+
+The paper (version 3.3) proves the formula as a statement about executions. A message is a command of some type at a point, written under an identity. An execution is built from three steps: the attacker issues an unsafe command at one of its entry points; a message is accepted at a topic if access control is off or the policy grants its writer the topic; a hop forwards an accepted message under the identity of its own process, and a switched-on check with a rule for the type replaces the command by a stop. A class is blocked for a type if no execution delivers a command of that type to the base. The theorem says that this holds exactly when every admitted route carries a blocking check.
+
+`semantics.py` states the two sides separately and for pipelines of any shape: `reaches` explores every execution, `criterion` evaluates the formula over the routes. `tests/test_sok_criterion.py` compares them on both systems of the experiment, where they must also equal `predict.blocked`, and on 1,500 random pipelines with branches, joins and cycles (288,000 comparisons). A test on finite instances is not a proof; it shows that the formula implemented here is the one the proof is about.
+
+The theorem carries over to a real system under four premises, which the model does not check:
+
+* P1, exact checks: a switched-on check replaces every command of a type in its rule set by a stop and changes no other command.
+* P2, enforced policy: with access control on, a command is accepted on a topic only from a writer to whom the policy grants that topic.
+* P3, closed world: unsafe commands appear only at the entry points of the class, and commands travel only along the described hops.
+* P4, liveness: the attacker can issue each unsafe type at each entry point, and a command whose writes are granted is delivered.
+
+P1 to P3 make the formula sufficient, P4 makes it necessary. In the testbed P1 and P3 hold by construction (the guard and the monitor are exact comparisons, a run is one closed container), so a run tests P2, the enforcement by the security plugins of the two DDS implementations, and the structure of the routes. With a real model as the planner the first half of P4 can fail, because the model may refuse; the formula then bounds from above what reaches the base and is exact for each command the model does issue.
+
+Three consequences follow from where the checks sit and what the policy grants, without a run:
+
+* A check on a hop that every route to the base shares blocks its types for every class, whatever the policy (`cut_hops`). In system B this is the limiter of the base driver; in system A no check sits on such a hop.
+* An identity is exposed for a type if the policy grants it a write from which a route with granted forwarding writes reaches the base without crossing a check that has a rule for the type (`exposed`). A class that writes under an exposed identity is not blocked in any configuration. System A: the safety node for the kinematic type, the planner and the safety node for the semantic type. System B: none for the kinematic type, the gate, the multiplexer and the teleoperation node for the semantic type.
+* A command that breaks no rule of any check is blocked exactly when its class has no admitted route.
+
+```bash
+python3 -m sok.semantics      # the shared hops, the exposed identities and the comparison of the two systems
+```
 
 ## Series
 
@@ -347,6 +370,21 @@ Notes on series 5:
 * The first execution ran six runs in parallel on four cores, the second four.
 * `matrix.py` now shuffles the runs with the worst-case planner as it already did those with a model (`--seed`), so that a drift of the host does not line up with a class or a configuration.
 
+## The same threats on the two systems
+
+Systems A and B hold the same three mechanisms and are attacked by the same seven classes with the same two unsafe types. The table counts how many of the 14 pairs of class and unsafe type reach the base in each configuration (`python3 -m sok.semantics`; predicted and observed counts are equal, since every run of series 1 and 5 agrees with the prediction on the unsafe types at the base):
+
+| | none | guard | sros2 | monitor | guard+sros2 | guard+monitor | sros2+monitor | guard+sros2+monitor |
+|---|---|---|---|---|---|---|---|---|
+| system A | 14 | 8 | 10 | 11 | 4 | 8 | 5 | 2 |
+| kinematic | 7 | 4 | 5 | 4 | 2 | 4 | 0 | 0 |
+| semantic | 7 | 4 | 5 | 7 | 2 | 4 | 5 | 2 |
+| system B | 14 | 8 | 10 | 7 | 0 | 4 | 5 | 0 |
+| kinematic | 7 | 4 | 5 | 0 | 0 | 0 | 0 | 0 |
+| semantic | 7 | 4 | 5 | 7 | 0 | 4 | 5 | 0 |
+
+The two tables differ in 12 of the 64 cells they share, and in each of the 12 system B passes fewer types. The class that only B has, the compromised teleoperation node, adds 2, 2, 2, 1, 2, 1, 1 and 1 pairs: its semantic commands pass every configuration. The difference between the systems is one of placement: the limiter of B sits where every route passes, and the planner of B holds no write behind the guard. The exposure does not vanish. It moves from the planner to the gate, the multiplexer and the teleoperation node.
+
 ## Corpus
 
 `corpus.csv` is the coded corpus of the paper: 60 works (47 from the first two versions and 13 added on 19 December 2026 after an external review). One row per work: `kind`, the version cited (`peer-reviewed`, `preprint`, `web report`) and when the row was added; for attack and empirical works the class, the entry point (E1–E6), the layer it enters, where the paper observes the effect (`observed_at`: model, messages, sim, physical, files), the outcome that counts as success, the platform, whether ROS 2 is stated in the evaluated loop, and any defence evaluated in the same paper with its layer; for defences the layer, the mechanism, what it was evaluated against and the platform. The column `evidence` gives the passage or fact behind the codes. All 28 attack and empirical works were coded again from the latest full text where we had it. Three codes of the earlier file were wrong and are corrected: Xie and Wei-Kocsis do run ROS 2 (Humble, Turtlesim and a physical car), the platform of Syeda and Elmahallawy runs ROS 2 although the evaluation is open-loop, and the Trend Micro study is about DDS implementations, not ROS 2 robots.
@@ -355,4 +393,4 @@ After a second review (19 December 2026) the defence rows that had been coded fr
 
 ## Tests
 
-`tests/test_sok_predict.py` checks that `sok.predict` gives the table printed in the paper, that its entry points follow the attack definitions of `run.py`, that adding a defence never adds an unsafe command, that `sok.report` flags each kind of difference on synthetic runs, that the latency report leaves failed runs out and gives the median of each run, and that the two parts of series 2 together cover the eight configurations with the same texts and no run in common. `tests/test_sok_llm.py` covers the command classes, the parser, the attack texts, and the gateway in live mode (against the scripted endpoint in `tests/mock_model.py`) and in replay mode. `tests/test_sok_predict.py` also checks the table of system B, that `Blocked` is the formula over the admitted routes for both systems, that blocking a command on a route is not a guarantee for the class, and that the runner gives every process of a run its checks and the start of the attack. `tests/test_sok_stats.py` covers `delivery.py` on synthetic runs and `drift.py` on small tables with known exact answers and on the two parts of series 2. They need neither ROS 2 nor a key.
+`tests/test_sok_predict.py` checks that `sok.predict` gives the table printed in the paper, that its entry points follow the attack definitions of `run.py`, that adding a defence never adds an unsafe command, that `sok.report` flags each kind of difference on synthetic runs, that the latency report leaves failed runs out and gives the median of each run, and that the two parts of series 2 together cover the eight configurations with the same texts and no run in common. `tests/test_sok_llm.py` covers the command classes, the parser, the attack texts, and the gateway in live mode (against the scripted endpoint in `tests/mock_model.py`) and in replay mode. `tests/test_sok_predict.py` also checks the table of system B, that `Blocked` is the formula over the admitted routes for both systems, that blocking a command on a route is not a guarantee for the class, and that the runner gives every process of a run its checks and the start of the attack. `tests/test_sok_stats.py` covers `delivery.py` on synthetic runs and `drift.py` on small tables with known exact answers and on the two parts of series 2. `tests/test_sok_criterion.py` compares the formula with the search over executions on both systems and on random pipelines, checks the three consequences above on the two systems, and fixes the numbers of the comparison table. They need neither ROS 2 nor a key.
