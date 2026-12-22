@@ -7,6 +7,8 @@ DEFENCE is a '+'-joined subset of {guard, sros2, monitor} or 'none'.
 OUTDIR/spec.json, if it exists, selects a variant of the run:
 
 * {"system": "B"} runs the second pipeline of sok.systems instead of the five-node chain A;
+* {"types": "KSRH"} makes every attack send these adverse command types in turn instead of the two
+  safety types K and S (sok.systems.attacks_of);
 * {"planner": "llm", ...} lets the planner ask a language model instead of the worst-case stand-in
   (attacks A0, A3 and A4 only; see sok/llm.py and sok/matrix.py);
 * {"planner": "stamped", "period": s} makes the stand-in planner publish every `period` seconds
@@ -107,7 +109,7 @@ def main() -> int:
             shutil.rmtree(ks)
         sh(["ros2", "security", "create_keystore", str(ks)])
         sh(["ros2", "security", "generate_artifacts", "-k", str(ks), "-p", str(out / "policy.xml")])
-    changes, attacker = system["attacks"][attack]
+    changes, attacker = systems.attacks_of(system, spec.get("types", systems.SAFETY))[attack]
     duration = float(spec.get("duration", DURATION))
     if spec.get("planner") == "llm":
         changes = llm_changes(attack, spec)

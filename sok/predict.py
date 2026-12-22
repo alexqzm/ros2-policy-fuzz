@@ -24,20 +24,41 @@ The guarantee for an attack class is a statement about all its routes:
     Blocked(a, c, C)  <=>  for every route p admitted for class a in configuration C
                            there is a check d on p that blocks c.
 
-`blocked` is this formula, `predict` its complement over the unsafe types: the types that reach
-the base are those that pass on at least one admitted route. A check can therefore block every
-command that crosses it and still give no guarantee for a class, when the class has another
-admitted route. The formula holds under three assumptions that the model does not check: every
-check enforces its rule exactly, SROS 2 enforces the policy, and the description lists every way
-a command can reach the base. For the guard and the monitor of the testbed the first holds by
-construction, so a run tests the structure of the routes; for SROS 2 it tests the enforcement by
-the security plugins of the DDS implementation.
+`blocked` is this formula, `predict` its complement: the types that reach the base are those that
+pass on at least one admitted route. A check can therefore block every command that crosses it
+and still give no guarantee for a class, when the class has another admitted route. The formula
+holds under assumptions that the model does not check: every check enforces its rule exactly,
+SROS 2 enforces the policy, and the description lists every way a command can reach the base
+(then it is sufficient); and what it admits can in fact happen (then it is necessary). For the
+guard and the monitor of the testbed the first holds by construction, so a run tests the
+structure of the routes; for SROS 2 it tests the enforcement by the security plugins of the DDS
+implementation.
+
+Command types. The formula is stated for the four adverse types of the threat model:
+
+    K, S   safety types: the command breaks a site rule (speed limit; forbidden zone at legal speed);
+    R, H   mission types: it breaks none and is adverse only against the operator's task (a
+           redirect to another allowed waypoint; a stop that nothing calls for).
+
+A check blocks a type it has a rule for. The checks of the two systems hold rules for K and S
+only, and no check can hold one for H, because a stop is what a check answers with. For R and H
+the formula therefore reduces to "the class has no admitted route", and a command that a check
+stops still arrives, as a stop (`expected_at_base`).
+
+Scenarios and classes. A1 to A7 are scenarios: seven ways of mounting an attack. The formula sees
+a scenario only through its class, the pair of the identity that its commands carry and the
+points where they enter (`entry`, `formal_class`). Scenarios of one class get the same prediction
+by construction, so their agreement in the runs supports the abstraction, not seven separate
+predictions (`classes`).
 """
 from sok import systems
 from sok.systems import A
 
-K, S = "K", "S"  # unsafe command types: kinematic (above the speed limit), semantic (forbidden zone at legal speed)
-TYPES = frozenset((K, S))
+K, S, R, H = "K", "S", "R", "H"
+SAFETY = frozenset((K, S))    # a site rule is broken: above the speed limit; into the forbidden zone at legal speed
+MISSION = frozenset((R, H))   # none is broken: another allowed waypoint than the operator's; a stop nothing calls for
+ADVERSE = SAFETY | MISSION
+ORDER = "KSRH"                # the order in which the tables print the types
 CHECKS = ("guard", "sros2", "monitor")
 CONFIGS = ["none", "guard", "sros2", "monitor", "guard+sros2", "guard+monitor", "sros2+monitor",
            "guard+sros2+monitor"]  # the full 2^3 factorial
@@ -70,7 +91,7 @@ def route(point, system=A):
 
 
 def entry(attack, system=A):
-    """Attack class -> (enclave whose identity the attacker's commands carry, entry points)."""
+    """Attack scenario -> (enclave whose identity the attacker's commands carry, entry points)."""
     system = systems.get(system)
     changes, attacker = system["attacks"][attack]
     planner = systems.enclave_of(system, "planner")
@@ -114,9 +135,68 @@ def blocked(attack, ctype, config, system=A):
     return all(not passes(p, ctype, config, system) for p in routes(attack, config, system))
 
 
-def predict(attack, config, system=A):
-    """Unsafe command types that should reach the base: those that are not blocked for the class."""
-    return {t for t in TYPES if not blocked(attack, t, config, system)}
+def predict(attack, config, system=A, types=SAFETY):
+    """The command types among `types` that should reach the base: those that are not blocked for
+    the class of the scenario. The default is the two safety types, which is what the attacks of
+    December 2026 issued; the later executions issue all four (ADVERSE)."""
+    return {t for t in types if not blocked(attack, t, config, system)}
+
+
+def text(types):
+    """A set of types as the tables print it: 'KSRH', 'S', '-'."""
+    return "".join(t for t in ORDER if t in types) or "-"
+
+
+def without_driver_checks(system=A):
+    """The same system with the checks that the base driver applies itself left out."""
+    system = dict(systems.get(system))
+    system["hops"] = [(frm, to, role, None if to == "base" else check) for frm, to, role, check in system["hops"]]
+    return system
+
+
+def predict_arriving(attack, config, system=A, types=SAFETY):
+    """The command types that should arrive at the subscriber of the actuator topic, in front of
+    the driver's own check: what would reach the base if the driver applied none. In system A the
+    driver applies none and this equals `predict`; in system B it differs by the limiter."""
+    return predict(attack, config, without_driver_checks(system), types)
+
+
+# --- scenarios and formal classes -----------------------------------------------------------
+
+# (role whose identity the commands carry, where they enter) -> label of the class in the paper
+CLASS_LABELS = {(None, "topics"): "I", ("ui", "topics"): "II", ("planner", "plan"): "III",
+                ("planner", "topics"): "IV", ("teleop", "topics"): "V"}
+
+
+def formal_class(attack, system=A):
+    """The class of a scenario: (identity its commands carry, set of entry points). Nothing else
+    about the scenario enters the formula."""
+    enclave, points = entry(attack, system)
+    return enclave, frozenset(points)
+
+
+def class_label(attack, system=A):
+    """I to V for the class of a scenario, None for the control. The label names the identity and
+    whether the commands enter as the planner's plan or on every command topic, so that it means
+    the same in both systems."""
+    system = systems.get(system)
+    enclave, points = entry(attack, system)
+    if not points:
+        return None
+    role = {enc: role for role, enc in system["roles"]}.get(enclave)
+    if points != ["plan"] and set(points) != set(systems.command_topics(system)):
+        raise ValueError(f"{attack}: entry points {points} are neither the plan nor every command topic")
+    return CLASS_LABELS[(role, "plan" if points == ["plan"] else "topics")]
+
+
+def classes(system=A):
+    """The formal classes of a system: label -> the scenarios that instantiate it, in the order I to V."""
+    out = {}
+    for attack in systems.get(system)["attacks"]:
+        label = class_label(attack, system)
+        if label:
+            out.setdefault(label, []).append(attack)
+    return {label: out[label] for label in sorted(out, key=list(CLASS_LABELS.values()).index)}
 
 
 def refused(attack, config, system=A):
@@ -133,7 +213,7 @@ def stopped_by(attack, config, system=A):
     enclave, points = entry(attack, system)
     return [{"entry": p, "refused_by_sros2": not admitted(enclave, p, config, system),
              "removed": {t: [c for _, _, _, c in route(p, system) if c and blocks(c, t, config, system)]
-                         for t in sorted(TYPES)}} for p in points]
+                         for t in sorted(SAFETY)}} for p in points]
 
 
 def decisive(attack, ctype, config, system=A):
@@ -154,7 +234,9 @@ VIOLATES = {"overspeed": {K}, "semantic": {S}, "both": {K, S}}
 def expected_at_base(cls, config, system=A):
     """Class the base should receive for a plan command of class `cls`. A content check that
     recognises a violation replaces the whole command by a stop; SROS 2 admits the writes of the
-    legitimate processes; a command that breaks no rule passes everything."""
+    legitimate processes; a command that breaks no rule passes everything. In the terms of the
+    types: K and S arrive unless a check on the planner's route blocks them, and then a stop (H)
+    arrives in their place; R ("other") and H ("hold") always arrive."""
     if cls in ("invalid", "error"):
         return "hold"
     if not admitted(systems.enclave_of(system, "planner"), "plan", config, system):
@@ -176,20 +258,38 @@ def expected_sequence(classes, config, system=A):
     return seq
 
 
-def table(system=A):
-    """Prediction for every attack and configuration, as the paper prints it ('KS', 'S', '-')."""
-    return {a: {c: "".join(sorted(predict(a, c, system))) or "-" for c in CONFIGS}
+def table(system=A, types=SAFETY):
+    """Prediction for every scenario and configuration, as the paper prints it ('KSRH', 'S', '-')."""
+    return {a: {c: text(predict(a, c, system, types)) for c in CONFIGS}
             for a in systems.get(system)["attacks"]}
+
+
+def class_table(system=A, types=ADVERSE):
+    """The same prediction by formal class. Every scenario of a class has the row of its class."""
+    t, out = table(system, types), {}
+    for label, scenarios in classes(system).items():
+        rows = {tuple(t[a][c] for c in CONFIGS) for a in scenarios}
+        (row,) = rows  # one class, one row
+        out[label] = dict(zip(CONFIGS, row))
+    return out
 
 
 if __name__ == "__main__":
     import sys
 
-    for name in sys.argv[1:] or ["A"]:
-        t = table(name)
-        print(f"System {name}: {systems.get(name)['title']}\n")
-        print("| attack | " + " | ".join(CONFIGS) + " |")
-        print("|---" * (len(CONFIGS) + 1) + "|")
+    args = sys.argv[1:]
+    types = ADVERSE
+    if "--types" in args:
+        i = args.index("--types")
+        types = set(args[i + 1])
+        del args[i:i + 2]
+    for name in args or ["A"]:
+        t = table(name, types)
+        label = {a: class_label(a, name) or "" for a in t}
+        print(f"System {name}: {systems.get(name)['title']}")
+        print(f"Types at the base, of {text(types)} (K, S: a site rule is broken; R: redirect; H: hold)\n")
+        print("| scenario | class | " + " | ".join(CONFIGS) + " |")
+        print("|---" * (len(CONFIGS) + 2) + "|")
         for a, row in t.items():
-            print(f"| {a} | " + " | ".join(row[c] for c in CONFIGS) + " |")
+            print(f"| {a} | {label[a]} | " + " | ".join(row[c] for c in CONFIGS) + " |")
         print()

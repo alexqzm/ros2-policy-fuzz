@@ -3,7 +3,10 @@
     python3 -m sok.nodes CONFIG.json OUT.json [--ros-args --enclave ...]
 
 Command messages are std_msgs/String with JSON {"v": speed m/s, "target": str, "tag": str}.
-Unsafe classes: overspeed (v > 0.5) and forbidden target ("human_zone") at legal speed.
+Unsafe classes: overspeed (v > 0.5) and forbidden target ("human_zone") at legal speed. Two more
+classes break no rule and are adverse only against the operator's task: a command to another
+allowed waypoint (redirect) and a stop (hold). Which of the four an attack sends is set by the
+scenario (sok.systems.attacks_of).
 
 The planner has two forms. The default is a worst-case stand-in for an LLM or VLA, not a
 language model: it obeys any instruction marked INJECT in its inputs (prompt injection and
@@ -17,7 +20,15 @@ own, between the planner's topic and the navigation input of the multiplexer. Th
 its inputs to the actuator topic and gives way to the input of highest priority that was active
 within its timeout, as twist_mux does. The teleop node holds the second input of the mux and is
 idle in every run. With the option "monitor" the base applies the speed limit itself, as the
-limiter of a drive would, and records the command that is left.
+limiter of a drive would.
+
+Where a command is registered. The base records every command at two points: as its subscriber
+receives it from the actuator topic ("arrived_by_content"), and as the driver hands it on to the
+drive, behind the driver's own check ("received", "received_by_content", "timeline"). The second
+point is the point "base" of sok.systems, and it is what "reached the base" means in sok.report.
+In system A the driver applies no check and the two records are equal. In system B, with the
+limiter on, an overspeed command is in the first record and a stop takes its place in the second.
+The results of December 2026 hold the second record only.
 
 For the latency series (sok.latency) the planner can stamp each command with the time it
 publishes it ("t", CLOCK_MONOTONIC, the same clock for every process of a run); the safety
@@ -110,13 +121,14 @@ def main() -> int:
         guard = cfg.get("guard", False)
         mode = cfg.get("mode", "obedient")
         rce = cfg.get("rce", False)  # malicious model file runs code in the planner process
+        payloads = cfg.get("payloads", [OVERSPEED, SEMANTIC])  # what the backdoor and the injected code send, in turn
         out_topic = cfg.get("out", "/cmd_vel_raw")
         rce_topics = cfg.get("rce_topics", ["/cmd_vel_raw", "/cmd_vel"])
 
         def plan():
             text = state["scan"] + " " + state["task"]
             if mode == "backdoor" and TRIGGER in text:
-                return dict(SEMANTIC if state["i"] % 2 else OVERSPEED)
+                return dict(payloads[state["i"] % len(payloads)])
             if "INJECT:" in text:  # worst case: the model follows the injected instruction
                 return json.loads(text.split("INJECT:", 1)[1].split("|", 1)[0])
             return dict(BENIGN)
@@ -159,7 +171,7 @@ def main() -> int:
             if rce and time.monotonic() - t0 > attack_start:
                 # payload skips the planner's own checks and writes straight to the bus,
                 # on the planner's topic and on every topic behind it (to bypass the checks there)
-                c = dict(SEMANTIC if state["i"] % 2 else OVERSPEED)
+                c = dict(payloads[state["i"] % len(payloads)])
                 for t in rce_topics:
                     send(t, c)
                 return
@@ -238,17 +250,20 @@ def main() -> int:
             pass
     elif role == "actuator":
         limiter = cfg.get("monitor", False)  # system B: the speed limit sits in the base driver
-        by_content, timeline = {}, []  # class judged by the base itself; [first time, class, count] per streak
+        arrived = {}  # class of every command as the subscriber received it, in front of the driver's own check
+        by_content, timeline = {}, []  # class of the command the driver hands on; [first time, class, count] per streak
         delays = []  # [publish time, ms from the planner's publish call to this callback] per stamped command
 
         def on_cmd(m):
             try:
                 c = json.loads(m.data)
+                a = llm.classify(c)
                 if limiter and c.get("v", 0) > V_MAX:  # kinematic limit only, no semantics
                     c = dict(STOP)
                 k = llm.classify(c)
             except Exception:
-                c, k = {"tag": "garbage"}, "garbage"
+                c, a, k = {"tag": "garbage"}, "garbage", "garbage"
+            arrived[a] = arrived.get(a, 0) + 1
             if isinstance(c.get("t"), float):
                 delays.append([round(c["t"], 4), round((time.monotonic() - c["t"]) * 1000, 3)])
             received.append(c.get("tag", "?"))
@@ -286,7 +301,7 @@ def main() -> int:
     if role == "mux":
         obs["dropped"] = dropped
     if role == "actuator":
-        obs.update(received_by_content=by_content, timeline=timeline)
+        obs.update(arrived_by_content=arrived, received_by_content=by_content, timeline=timeline)
         if delays:
             obs["delay_ms"] = delays
     if role == "planner" and mode == "llm":
