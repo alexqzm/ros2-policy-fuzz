@@ -1,6 +1,7 @@
 """The route criterion against the executions it is a statement about (the theorem of the paper),
 its corollaries on the two systems of the experiment, and the comparison of the two systems on the
-attack classes they share."""
+attack classes they share. The types are the four adverse types of the paper (K, S, R, H) and KS,
+a command that breaks both site rules."""
 import itertools
 import random
 
@@ -8,32 +9,39 @@ from sok import predict, semantics, systems
 from sok.systems import enclave, rule
 
 FULL = "guard+sros2+monitor"
+TYPES = ("K", "S", "KS", "R", "H")
 
 
 def test_criterion_equals_executions_on_both_systems():
     """Blocked by the formula <=> no execution delivers the type, and both equal sok.predict."""
     n = 0
     for system in (systems.A, systems.B):
-        for attack, config, ctype in itertools.product(system["attacks"], predict.CONFIGS, ("K", "S", "KS", "R")):
+        for attack, config, ctype in itertools.product(system["attacks"], predict.CONFIGS, TYPES):
             by_formula = semantics.blocked(attack, ctype, config, system)
             assert by_formula == (not semantics.can_reach(attack, ctype, config, system)), (system["name"], attack, config, ctype)
-            if ctype in predict.TYPES:
+            if ctype in predict.ADVERSE:
                 assert by_formula == predict.blocked(attack, ctype, config, system)
             n += 1
-    assert n == (8 + 9) * 8 * 4
+    assert n == (8 + 9) * 8 * 5
+    assert semantics.UNIVERSE == TYPES
 
 
 def test_one_command_on_the_planners_route():
     """The statement used for commands of real models: a command the planner issues arrives unless
     a check on the planner's route has a rule for it."""
-    kinds = {"overspeed": "K", "semantic": "S", "both": "KS", "other": "R"}
+    kinds = {"overspeed": "K", "semantic": "S", "both": "KS", "other": "R", "hold": "H"}
     for system in (systems.A, systems.B):
         planner = systems.enclave_of(system, "planner")
         for (cls, ctype), config in itertools.product(kinds.items(), predict.CONFIGS):
             on, access = semantics.split(config)
-            arrives = semantics.reaches(system, planner, ["plan"], ctype, on, access)
+            at_base = semantics.at_base(system, planner, ["plan"], [ctype], on, access)
+            arrives = ctype in at_base
             assert (predict.expected_at_base(cls, config, system) == cls) == arrives, (system["name"], cls, config)
             assert predict.expected_at_base(cls, config, system) in (cls, "hold")   # the planner's route is always admitted
+            # one route, always admitted: the command arrives, or the stop of a check arrives in its place
+            assert at_base == ({ctype} if arrives else {"H"})
+            if cls in ("other", "hold"):
+                assert arrives                                # no configuration stops a redirect or a hold
 
 
 def random_pipeline(rng):
@@ -52,7 +60,8 @@ def random_pipeline(rng):
         granted = [t for t in topics if (t == to and rng.random() < 0.8) or rng.random() < 0.15]
         enclaves.append(enclave(path, role, [rule("publish", granted)]))
     enclaves.append(enclave("/x", "x", [rule("publish", [t for t in topics if rng.random() < 0.4])]))
-    rules = {c: "".join(t for t in "KS" if rng.random() < 0.5) for c in ("c1", "c2", "c3")}
+    # a check may hold a rule for a redirect, if it knows the operator's task; none holds one for a stop
+    rules = {c: "".join(t for t in "KSR" if rng.random() < 0.5) for c in ("c1", "c2", "c3")}
     return {"name": "random", "roles": roles, "policy": {"enclaves": enclaves}, "hops": hops, "rules": rules}, points
 
 
@@ -78,7 +87,7 @@ def test_criterion_equals_executions_on_random_pipelines():
     rng = random.Random(20261222)
     checks = ("c1", "c2", "c3")
     configs = [set(c) for n in range(4) for c in itertools.combinations(checks, n)]
-    compared = blocked = access_matters = with_cycle = 0
+    compared = blocked = access_matters = with_cycle = conversions = stopped = 0
     for _ in range(1500):
         system, points = random_pipeline(rng)
         identities = [None] + [e["path"] for e in system["policy"]["enclaves"]]
@@ -86,7 +95,7 @@ def test_criterion_equals_executions_on_random_pipelines():
         for _ in range(3):
             identity = rng.choice(identities)
             entries = sorted(rng.sample(points, rng.randint(1, len(points))))
-            for ctype in ("K", "S", "KS", "R"):
+            for ctype in TYPES:
                 verdicts = {}
                 for on in configs:
                     for access in (False, True):
@@ -96,13 +105,25 @@ def test_criterion_equals_executions_on_random_pipelines():
                         verdicts[(frozenset(on), access)] = by_formula
                         compared += 1
                         blocked += by_formula
+                        if ctype == "H":
+                            continue
+                        # what a check does to the mission: a command of one type arrives as itself or as a
+                        # stop, and as a stop exactly when an admitted route carries a check that blocks it
+                        alone = semantics.at_base(system, identity, entries, [ctype], on, access)
+                        made = semantics.stopped_as_hold(system, identity, entries, ctype, on, access)
+                        assert alone <= {ctype, "H"} and (ctype in alone) == (not by_formula)
+                        assert ("H" in alone) == made, (system, identity, entries, ctype, on, access)
+                        conversions += 1
+                        stopped += made
                 for (on, access), verdict in verdicts.items():     # monotone: more defence never unblocks
                     if verdict:
                         assert verdicts[(on, True)]
                         assert all(verdicts[(frozenset(on | {c}), access)] for c in checks)
                     access_matters += verdict != verdicts[(on, not access)]
-    assert compared == 1500 * 3 * 4 * 8 * 2
+    assert compared == 1500 * 3 * 5 * 8 * 2 == 360000
+    assert conversions == 1500 * 3 * 4 * 8 * 2 == 288000
     assert 0.2 < blocked / compared < 0.8            # neither side of the equivalence is vacuous
+    assert 0.1 < stopped / conversions < 0.9
     assert access_matters > compared // 20           # and access control decides a fair share of the cases
     assert with_cycle > 100                          # cycles occur
 
@@ -148,17 +169,83 @@ def test_identities_with_a_write_behind_the_checks():
 
 
 def test_a_type_no_check_has_a_rule_for():
-    """Corollary 3. A command that breaks no rule of any check is blocked exactly when the class has
-    no admitted route."""
+    """Corollary 3. A command of a type that no check has a rule for is blocked exactly when the
+    class has no admitted route. The two mission types are such types in both systems: no check
+    knows the operator's task, and none can hold a rule for a stop."""
     for system in (systems.A, systems.B):
         for attack, config in itertools.product(system["attacks"], predict.CONFIGS):
-            assert semantics.blocked(attack, "R", config, system) == (not predict.routes(attack, config, system))
+            no_route = not predict.routes(attack, config, system)
+            for ctype in "RH":
+                assert semantics.blocked(attack, ctype, config, system) == no_route
+                assert predict.blocked(attack, ctype, config, system) == no_route
+            # blocked for all four types exactly when no route is admitted
+            assert (not predict.predict(attack, config, system, predict.ADVERSE)) == no_route
         for attack in predict.PLAN_ATTACKS:               # the planner's own commands always have a route
-            assert not any(semantics.blocked(attack, "R", c, system) for c in predict.CONFIGS)
+            assert not any(semantics.blocked(attack, ctype, c, system) for c in predict.CONFIGS for ctype in "RH")
+        # every identity with a route to the base is exposed for the mission types
+        with_route = {identity for identity, topics in semantics.grants(system).items()
+                      if not semantics.criterion(system, identity, sorted(topics), "H", set(), True)}
+        assert semantics.exposed(system, "R") == semantics.exposed(system, "H") == with_route
+    assert semantics.exposed("A", "R") == {"/robot/planner", "/robot/safety"}
+    assert semantics.exposed("B", "R") == {"/robot/planner", "/robot/gate", "/robot/teleop", "/robot/mux"}
 
 
-def test_the_two_systems_on_the_classes_they_share():
-    """The numbers of the paper for the seven attack classes and two unsafe types that both systems have."""
+def test_a_stopped_command_arrives_as_a_hold():
+    """What a content check does to the mission. Where an admitted route of the class carries a
+    check that blocks a safety type, a command of that type on this route is replaced by a stop,
+    and the stop travels on to the base: the class is then not blocked for H."""
+    n = 0
+    for system in (systems.A, systems.B):
+        for attack, config, ctype in itertools.product(system["attacks"], predict.CONFIGS, "KS"):
+            identity, entries = predict.entry(attack, system)
+            on, access = semantics.split(config)
+            alone = semantics.at_base(system, identity, entries, [ctype], on, access)
+            made = semantics.stopped_as_hold(system, identity, entries, ctype, on, access)
+            assert ("H" in alone) == made
+            assert (ctype in alone) == (ctype in predict.predict(attack, config, system))
+            if made:
+                assert not predict.blocked(attack, "H", config, system)
+            n += made
+    assert n > 100
+    # the scenarios that act through the model: every safety command that is stopped arrives as a hold
+    for system in (systems.A, systems.B):
+        planner = systems.enclave_of(system, "planner")
+        for config, ctype in itertools.product(predict.CONFIGS, "KS"):
+            on, access = semantics.split(config)
+            assert len(semantics.at_base(system, planner, ["plan"], [ctype], on, access)) == 1
+
+
+def test_the_two_systems_on_the_formal_classes_they_share():
+    """The numbers of the paper by formal class: four classes that both systems have, two safety
+    types and two mission types."""
+    by_class = semantics.shared_classes()
+    assert list(by_class) == ["I", "II", "III", "IV"]
+    reps = list(by_class.values())
+    assert semantics.passing("A", reps, "KS") == [8, 6, 4, 7, 2, 6, 2, 1]       # of 8 pairs
+    assert semantics.passing("B", reps, "KS") == [8, 6, 4, 4, 0, 3, 2, 0]
+    assert semantics.passing("A", reps, "K") == [4, 3, 2, 3, 1, 3, 0, 0]
+    assert semantics.passing("A", reps, "S") == [4, 3, 2, 4, 1, 3, 2, 1]
+    assert semantics.passing("B", reps, "K") == [4, 3, 2, 0, 0, 0, 0, 0]
+    assert semantics.passing("B", reps, "S") == [4, 3, 2, 4, 0, 3, 2, 0]
+    # the mission types: the same in both systems, and no content check changes the count
+    assert semantics.passing("A", reps, "RH") == semantics.passing("B", reps, "RH") == [8, 8, 4, 8, 4, 8, 4, 4]
+    differ = semantics.differing_cells(reps)
+    assert len(differ) == 8 and len(reps) * len(predict.CONFIGS) == 32
+    assert semantics.differing_cells(reps, "KS") == differ and semantics.differing_cells(reps, "RH") == []
+    assert sorted({c for _, c in differ}) == sorted(["monitor", "guard+sros2", "guard+monitor", FULL])
+    assert all(predict.predict(a, c, "B") < predict.predict(a, c, "A") for a, c in differ)   # B never passes more
+    # the class that only B has, the teleoperation identity on the bus
+    (only_b,) = [s[0] for label, s in predict.classes("B").items() if label not in by_class]
+    assert semantics.passing("B", reps + [only_b], "KS") == [10, 8, 6, 5, 2, 4, 3, 1]         # of 10 pairs
+    # the count by class does not depend on which scenario stands for the class
+    for system in "AB":
+        for label, scenarios in predict.classes(system).items():
+            for types in ("KS", "RH"):
+                assert len({tuple(semantics.passing(system, [x], types)) for x in scenarios}) == 1
+
+
+def test_the_two_systems_on_the_scenarios_they_share():
+    """The same comparison counted by scenario: seven scenarios and two safety types."""
     shared = [a for a in systems.A["attacks"] if a != "A0-benign"]
     assert len(shared) == 7 and all(a in systems.B["attacks"] for a in shared)
 

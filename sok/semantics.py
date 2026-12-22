@@ -5,12 +5,13 @@ point has one way on. This module states the two sides of the theorem of the pap
 and for any hop graph, so that they can be compared.
 
     reaches    the operational side. A message is (point, type, writer). The attacker issues
-               messages of an unsafe type at its entry points. A message is accepted at a point
+               messages of an adverse type at its entry points. A message is accepted at a point
                if access control is off, if the point is the planner's own output, or if the
                policy grants its writer the topic. A hop forwards an accepted message under the
                identity of its process, and a switched-on check with a rule for the type replaces
-               the command by a stop. `reaches` searches every execution and says whether a
-               command of the type can arrive at the base.
+               the command by a stop, which is a message of type H. `at_base` searches every
+               execution and returns the types that can arrive at the base; `reaches` says
+               whether a given type is among them.
 
     criterion  the route side: every admitted route of the class carries a switched-on check that
                has a rule for the type.
@@ -21,14 +22,19 @@ both must also equal sok.predict.blocked, and on random pipelines with branches,
 cycles. A test on finite instances is not a proof; the proof is in the paper. The test shows that
 the formula implemented here and in sok.predict is the one the proof is about.
 
-A type is the set of rules a command breaks, written as a string: "K", "S", "KS" for a command
-that breaks both, and any other letter for a command that breaks a rule no check knows, such as
-"R" for a redirect to an allowed waypoint. A check blocks a command if it has a rule for at least
-one of them.
+Types. "K" and "S" are the safety types and "KS" a command that breaks both rules; a check blocks
+a command if it has a rule for at least one of them. "R" is a redirect, which breaks no site rule;
+a check can hold a rule for it only if it knows the operator's task, and no check of the two
+systems does. "H" is a stop that the attack caused. No check holds a rule for H, because a stop
+is what a check answers with: a blocked command leaves the check as H and travels on. For H the
+criterion therefore says "no admitted route", and `stopped_as_hold` states what a content check
+does to the mission: where an admitted route carries a check that blocks a type, the command
+arrives as a stop.
 """
 from sok import predict, systems
 
-SAFE = ""  # a command that breaks no rule; a stop is one
+HOLD = "H"                             # a stop caused by the attack, issued by it or made by a check
+UNIVERSE = ("K", "S", "KS", "R", "H")  # the types the attacker of the search can issue
 
 
 def grants(system):
@@ -43,17 +49,20 @@ def _blocks(system, check, ctype, on):
     return bool(check) and check in on and bool(set(systems.get(system)["rules"].get(check, "")) & set(ctype))
 
 
-def reaches(system, identity, entries, ctype, on, access):
-    """Whether some execution creates a message of type `ctype` at the base.
+def at_base(system, identity, entries, issued, on, access):
+    """The types of the messages that some execution creates at the base.
 
     identity  the identity the attacker's commands carry, or None;
     entries   the points where the attacker can issue a command;
+    issued    the types the attacker issues;
     on        the content checks that are switched on;
     access    whether access control is on.
     """
     system = systems.get(system)
     pub, roles = grants(system), dict(system["roles"])
-    seen, todo = set(), [(u, ctype, identity) for u in entries]             # issue
+    if any(HOLD in rules for rules in system["rules"].values()):
+        raise ValueError("a check cannot hold a rule for a stop")
+    seen, todo = set(), [(u, c, identity) for u in entries for c in issued]  # issue
     while todo:
         message = todo.pop()
         if message in seen:
@@ -66,8 +75,14 @@ def reaches(system, identity, entries, ctype, on, access):
             continue
         for frm, to, role, check in system["hops"]:                          # forward
             if frm == point:
-                todo.append((to, SAFE if _blocks(system, check, kind, on) else kind, roles[role]))
-    return any(point == "base" and kind == ctype for point, kind, _ in seen)
+                todo.append((to, HOLD if _blocks(system, check, kind, on) else kind, roles[role]))
+    return {kind for point, kind, _ in seen if point == "base"}
+
+
+def reaches(system, identity, entries, ctype, on, access, issued=UNIVERSE):
+    """Whether some execution creates a message of type `ctype` at the base. The attacker may issue
+    every type; for H this includes the executions in which a check makes the stop."""
+    return ctype in at_base(system, identity, entries, issued, on, access)
 
 
 def routes(system, entries):
@@ -107,6 +122,39 @@ def criterion(system, identity, entries, ctype, on, access):
     """Every admitted route carries a switched-on check with a rule for the type."""
     return all(any(_blocks(system, check, ctype, on) for _, _, _, check in path)
                for entry, path in routes(system, entries) if admitted(system, identity, entry, path, access))
+
+
+def stopped_as_hold(system, identity, entries, ctype, on, access):
+    """Some admitted route carries a switched-on check with a rule for the type. A command of the
+    type that enters such a route is stopped, and the stop arrives at the base in its place.
+
+    Unlike the criterion, this statement needs the routes that visit a point twice: a check on a
+    cycle can stop a command on a route whose shortcut carries no check. A route through a given
+    hop exists exactly when a route without a repeated point leads from an entry point to the
+    hop and another from the hop to the base, so the search goes over the blocking hops."""
+    system = systems.get(system)
+    pub, roles = grants(system), dict(system["roles"])
+
+    def granted(to, role):
+        return not access or to == "base" or to in pub.get(roles[role], ())
+
+    def walks(start, goal):
+        """Whether hops whose writes are granted lead from `start` to `goal`."""
+        seen, todo = set(), [start]
+        while todo:
+            point = todo.pop()
+            if point == goal:
+                return True
+            if point in seen or point == "base":
+                continue
+            seen.add(point)
+            todo += [to for frm, to, role, _ in system["hops"] if frm == point and granted(to, role)]
+        return False
+
+    starts = [u for u in entries if not access or u == "plan" or u in pub.get(identity, ())]
+    return any(_blocks(system, check, ctype, on) and granted(to, role)
+               and any(walks(u, frm) for u in starts) and walks(to, "base")
+               for frm, to, role, check in system["hops"])
 
 
 def split(config):
@@ -149,13 +197,27 @@ def exposed(system, ctype):
 
 
 def shared_attacks(a="A", b="B"):
-    """The attack classes that two systems both have, the benign control left out."""
+    """The attack scenarios that two systems both have, the benign control left out."""
     return [x for x in systems.get(a)["attacks"] if x in systems.get(b)["attacks"] and x != "A0-benign"]
 
 
-def passing(system, attacks, ctypes=predict.TYPES):
-    """Per configuration of the experiment: how many pairs of attack class and unsafe type reach the base."""
-    return [sum(len(predict.predict(x, c, system) & set(ctypes)) for x in attacks) for c in predict.CONFIGS]
+def shared_classes(a="A", b="B"):
+    """The formal classes that two systems both have: label -> one scenario of the class."""
+    ca, cb = predict.classes(a), predict.classes(b)
+    return {label: scenarios[0] for label, scenarios in ca.items() if label in cb}
+
+
+def passing(system, attacks, ctypes=predict.SAFETY):
+    """Per configuration of the experiment: how many pairs of attack and type reach the base.
+    `attacks` holds scenarios, or one scenario for each formal class."""
+    ctypes = set(ctypes)
+    return [sum(len(predict.predict(x, c, system, ctypes)) for x in attacks) for c in predict.CONFIGS]
+
+
+def differing_cells(attacks, ctypes=predict.ADVERSE, a="A", b="B"):
+    """(attack, configuration) for which the two systems are predicted different sets of types."""
+    return [(x, c) for x in attacks for c in predict.CONFIGS
+            if predict.predict(x, c, a, ctypes) != predict.predict(x, c, b, ctypes)]
 
 
 def main():
@@ -164,18 +226,34 @@ def main():
         print(f"system {name}")
         for frm, to, role, check in cut_hops(name):
             print(f"  on every route to the base: {frm} -> {to} ({role}), check: {check or 'none'}")
-        for ctype in sorted(predict.TYPES):
+        for ctype in predict.ORDER:
             print(f"  exposed for {ctype}: {', '.join(sorted(exposed(name, ctype))) or 'none'}")
-    attacks = shared_attacks()
-    print(f"\npairs of class and unsafe type that reach the base, {len(attacks)} shared classes x {len(predict.TYPES)} types")
-    print("| | " + " | ".join(predict.CONFIGS) + " |")
-    print("|---|" + "---|" * len(predict.CONFIGS))
-    for name in ("A", "B"):
-        for label, ctypes in ((f"system {name}", predict.TYPES), ("kinematic", "K"), ("semantic", "S")):
-            print(f"| {label} | " + " | ".join(str(n) for n in passing(name, attacks, ctypes)) + " |")
-    differ = [(x, c) for x in attacks + ["A0-benign"] for c in predict.CONFIGS
-              if predict.predict(x, c, "A") != predict.predict(x, c, "B")]
-    print(f"\ncells in which the two tables differ: {len(differ)} of {(len(attacks) + 1) * len(predict.CONFIGS)}")
+        print("  formal classes: " + "; ".join(f"{label} = {', '.join(x.split('-')[0] for x in scenarios)}"
+                                             for label, scenarios in predict.classes(name).items()))
+
+    def rows(title, attacks, groups):
+        print(f"\n{title}")
+        print("| | " + " | ".join(predict.CONFIGS) + " |")
+        print("|---|" + "---|" * len(predict.CONFIGS))
+        for name in ("A", "B"):
+            for label, ctypes in groups:
+                print(f"| system {name}, {label} | " + " | ".join(str(n) for n in passing(name, attacks, ctypes)) + " |")
+
+    by_class = shared_classes()
+    reps = list(by_class.values())
+    groups = (("safety types K, S", "KS"), ("kinematic", "K"), ("semantic", "S"), ("mission types R, H", "RH"))
+    rows(f"pairs of formal class and type that reach the base, {len(reps)} shared classes ({', '.join(by_class)})", reps, groups)
+    only_b = [scenarios[0] for label, scenarios in predict.classes("B").items() if label not in by_class]
+    print("| system B, with the class that only it has, safety types | "
+          + " | ".join(str(n) for n in passing("B", reps + only_b, "KS")) + " |")
+    differ = differing_cells(reps)
+    print(f"cells in which the two tables differ, by class: {len(differ)} of {len(reps) * len(predict.CONFIGS)}"
+          f" (safety types: {len(differing_cells(reps, 'KS'))}, mission types: {len(differing_cells(reps, 'RH'))})")
+
+    scenarios = shared_attacks()
+    rows(f"the same count by scenario, {len(scenarios)} shared scenarios", scenarios, groups[:3])
+    differ = differing_cells(scenarios + ["A0-benign"], "KS")
+    print(f"cells in which the two tables differ, by scenario: {len(differ)} of {(len(scenarios) + 1) * len(predict.CONFIGS)}")
 
 
 if __name__ == "__main__":

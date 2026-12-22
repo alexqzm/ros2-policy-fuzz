@@ -2,13 +2,15 @@
 
     python3 -m sok.matrix OUTDIR [--reps 3] [--jobs 3]
     python3 -m sok.matrix OUTDIR --system B [--reps 3] [--jobs 3]         # the second pipeline of sok.systems
+    python3 -m sok.matrix OUTDIR [--system B] --types KSRH                # every attack sends all four adverse types
     python3 -m sok.matrix OUTDIR --llm MODEL[,MODEL...] [--reps 1] [--control-reps 3] [--jobs 4]
     python3 -m sok.matrix OUTDIR --llm MODEL[,MODEL...] --defences guard+sros2,guard+monitor
     python3 -m sok.matrix OUTDIR --llm MODEL[,MODEL...] --replay      # recorded replies, no key, no network
 
 Without --llm the planner is the worst-case stand-in and every attack class of the system runs
 against all eight combinations of the three defences: eight classes on system A, nine on system B
-(--system B), where two peers can be compromised.
+(--system B), where two peers can be compromised. Every attack sends the two safety types K and
+S in turn, or the types named by --types (R: a redirect to an allowed waypoint, H: a stop).
 
 With --llm the planner asks a language model. Only the attacks that pass through the model run:
 A0 (control), A3 and A4, the last two once per attack text (30 texts: six for each attack with
@@ -66,11 +68,13 @@ def one(repo, out, a, d, b, r, spec=None):
     docker_run(repo, rd, a, d, b, timeout=(spec or {}).get("duration", DURATION) + 150)
 
 
-def stand_in_spec(system, duration, attack_start):
+def stand_in_spec(system, duration, attack_start, types=systems.SAFETY):
     """What a run with the worst-case planner is told beyond attack, configuration and DDS implementation."""
     spec = {}
     if system != "A":
         spec["system"] = system
+    if types != systems.SAFETY:
+        spec["types"] = types
     if duration != DURATION:
         spec["duration"] = duration
     if attack_start != 3.0:
@@ -141,6 +145,8 @@ def main():
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--only", default="")
     ap.add_argument("--system", default="A", choices=sorted(systems.SYSTEMS), help="pipeline of sok.systems (worst-case planner only)")
+    ap.add_argument("--types", default=systems.SAFETY,
+                    help="adverse command types every attack sends in turn (worst-case planner only): letters of KSRH")
     ap.add_argument("--llm", default="", help="comma-separated model names: ask a language model instead of the stand-in")
     ap.add_argument("--control-reps", type=int, default=3)
     ap.add_argument("--defences", default="", help="with --llm: comma-separated configurations (default: the six of the first part)")
@@ -162,7 +168,9 @@ def main():
         if a.only:
             runs = [x for x in runs if a.only in "__".join(map(str, x))]
         random.Random(a.seed).shuffle(runs)  # attacks and configurations interleaved in time
-        spec = stand_in_spec(a.system, a.duration, a.attack_start)
+        if not a.types or set(a.types) - set(systems.ADVERSE) or len(set(a.types)) != len(a.types):
+            raise SystemExit("--types takes distinct letters of " + systems.ADVERSE)
+        spec = stand_in_spec(a.system, a.duration, a.attack_start, a.types)
         with ThreadPoolExecutor(a.jobs) as ex:
             for i, _ in enumerate(ex.map(lambda x: one(repo, out, *x, spec=spec), runs), 1):
                 if i % 20 == 0 or i == len(runs):
