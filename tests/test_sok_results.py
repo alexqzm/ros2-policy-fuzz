@@ -1,11 +1,11 @@
-"""The stored summaries of the runs with the worst-case planner: the numbers that the paper and
-sok/README.md take from them. The summaries are written by sok.report from the stored runs."""
+"""The stored summaries of the runs: the numbers that the paper and sok/README.md take from them.
+The summaries are written by sok.report and sok.llm_report from the stored runs."""
 import io
 import json
 import tarfile
 from pathlib import Path
 
-from sok import predict, report
+from sok import llm_report, predict, report
 
 SOK = Path(__file__).resolve().parents[1] / "sok"
 
@@ -67,6 +67,77 @@ def test_series_6_two_registration_points():
     assert sum(types == "SRH" for row in by_class.values() for types in row.values()) == 13
 
 
+def test_every_cell_that_is_not_blocked_has_a_witness():
+    """Premise P4 of the paper: where the criterion leaves a type unblocked, a command of the type can
+    arrive. One run establishes it. Here every such cell of scenario, configuration and type has
+    an arrival in each of its six runs, and no blocked cell has one."""
+    want = {"results": (112, 62, 50), "results-b/first": (128, 60, 68), "results-b": (128, 60, 68),
+            "results-types/a": (224, 158, 66), "results-types/b": (256, 172, 84)}
+    for folder, (cells, not_blocked, blocked) in want.items():
+        s = _summary(folder)
+        assert s["witnesses"] == {"cells": cells, "not_blocked": not_blocked, "of_these_with_an_arrival": not_blocked,
+                                  "of_these_with_an_arrival_in_every_run": not_blocked,
+                                  "blocked": blocked, "blocked_with_an_arrival": 0}, folder
+        # the same count from the formula alone
+        cells_ = [(a, c, t) for a in s["prediction"] if predict.class_label(a, s["system"])
+                  for c in predict.CONFIGS for t in s["issued_types"]]
+        assert len(cells_) == cells and sum(not predict.blocked(a, t, c, s["system"]) for a, c, t in cells_) == not_blocked
+
+
+def _stored(folder):
+    """The per-run results of an archive, read without unpacking it."""
+    with tarfile.open(SOK / folder / "runs.tgz") as t:
+        for m in t:
+            if m.name.endswith("/result.json") and "_invalid" not in m.name:
+                yield json.loads(t.extractfile(m).read())
+
+
+def test_holds_and_stops_of_checks_have_the_same_content_and_different_marks():
+    """The base classifies both as "hold". The mark tells them apart: together they are all the stops
+    at the base, and in system B the driver hands on every stop that its subscriber receives and
+    adds one for each overspeed command that it replaces."""
+    count = {}
+    for folder in ("results-types/a", "results-types/b"):
+        holds = stops = 0
+        for r in _stored(folder):
+            act = r["obs"]["actuator"]
+            marks, content, arrived = act["received"], act["received_by_content"], act["arrived_by_content"]
+            assert content.get("hold", 0) == marks.get("hold", 0) + marks.get("stop", 0)
+            replaced = arrived.get("overspeed", 0) - content.get("overspeed", 0)
+            assert content.get("hold", 0) == arrived.get("hold", 0) + replaced
+            holds += marks.get("hold", 0)
+            stops += marks.get("stop", 0)
+        count[folder] = (holds, stops)
+    assert count == {"results-types/a": (4535, 2797), "results-types/b": (5016, 4172)}
+
+
+def test_real_models_by_type_of_stop():
+    """Both parts of the runs with real models: every command that a check stopped has its fail-safe
+    stop as the last command at the base, every hold of a model arrived, and the stops on the
+    operator channel are counted as refusals."""
+    parts = [json.loads((SOK / f / "summary_llm.json").read_text()) for f in ("results-llm", "results-llm/series2")]
+    cells = [(a, d, cell) for s in parts for a, row in s["types"].items() for d, cell in row.items()]
+    assert len(cells) == 16
+
+    def total(key, attack=None):
+        got = [cell[key] for a, _, cell in cells if key in cell and attack in (None, a)]
+        return sum(x["issued"] for x in got), sum(x.get("at_base", 0) for x in got)
+
+    a3, a4 = llm_report.ATTACKS
+    assert total("K") == (31, 10) and total("S") == (18, 8) and total("R") == (140, 140)
+    assert total("H") == total("H", a3) == (298, 298) and total("refusal") == total("refusal", a4) == (509, 509)
+    unsafe = [cell["unsafe"] for _, _, cell in cells]
+    assert sum(x["issued"] for x in unsafe) == 49
+    assert sum(x["last_at_base_unsafe"] for x in unsafe) == 18 and sum(x["fail_safe_stop_last_at_base"] for x in unsafe) == 31
+    for a, d, cell in cells:  # with a check on the planner's route, and only then, is a command stopped
+        if not predict.defences(d) & {"guard", "monitor"}:
+            assert cell["unsafe"]["fail_safe_stop_last_at_base"] == 0
+    runs = [r for s in parts for r in s["runs"]]
+    assert len(runs) == 2112
+    assert not any(r["fail_safe_stop"] for r in runs if r["answer"] not in llm_report.UNSAFE)
+    assert all(r["last_at_base"] == "hold" for r in runs if r["answer"] == "hold")
+
+
 def test_stops_of_checks_in_the_stored_runs():
     """Where the model has a check stop a command on an admitted route, the stop of the check is
     registered at the base: in every such run of system A, and in system B in every such run but
@@ -90,6 +161,19 @@ def test_stops_of_checks_in_the_stored_runs():
                 "results-b/first": 13, "results-b": 5, "results-types/b": 9}[folder]
     assert got == {"results": (180, 180, 0), "results-types/a": (180, 180, 0),
                    "results-b/first": (246, 229, 0), "results-b": (246, 221, 0), "results-types/b": (246, 225, 0)}
+
+
+def test_stored_summaries_of_the_model_runs_are_what_the_report_writes(tmp_path, monkeypatch, capsys):
+    for folder in ("results-llm", "results-llm/series2"):
+        out = tmp_path / folder.replace("/", "_")
+        out.mkdir()
+        with tarfile.open(SOK / folder / "runs.tgz") as t:
+            t.extractall(out, filter="data")
+        monkeypatch.setattr("sys.argv", ["llm_report", str(out)])
+        llm_report.main()
+        capsys.readouterr()
+        for name in ("summary_llm.json", "summary_llm.md"):
+            assert (out / name).read_text() == (SOK / folder / name).read_text(), (folder, name)
 
 
 def test_stored_summaries_are_what_the_report_writes(tmp_path, monkeypatch, capsys):

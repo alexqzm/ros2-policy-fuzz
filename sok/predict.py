@@ -26,24 +26,32 @@ The guarantee for an attack class is a statement about all its routes:
 
 `blocked` is this formula, `predict` its complement: the types that reach the base are those that
 pass on at least one admitted route. A check can therefore block every command that crosses it
-and still give no guarantee for a class, when the class has another admitted route. The formula
-holds under assumptions that the model does not check: every check enforces its rule exactly,
-SROS 2 enforces the policy, and the description lists every way a command can reach the base
-(then it is sufficient); and what it admits can in fact happen (then it is necessary). For the
-guard and the monitor of the testbed the first holds by construction, so a run tests the
-structure of the routes; for SROS 2 it tests the enforcement by the security plugins of the DDS
-implementation.
+and still give no guarantee for a class, when the class has another admitted route.
+
+The formula is a theorem about the executions of the model (sok.semantics). For a real system
+"blocked" is a guarantee under three premises that the model does not check: every check enforces
+its rule exactly, SROS 2 enforces the policy, and the description lists every way a command can
+reach the base. "Not blocked" says that the defences do not exclude the type. That a command of the
+type can in fact arrive is a fourth premise, and one run in which it arrives establishes it
+(`witnesses` in the summaries of sok.report). For the guard and the monitor of the testbed the
+first premise holds by construction, so a run tests the structure of the routes; for SROS 2 it
+tests the enforcement by the security plugins of the DDS implementation.
 
 Command types. The formula is stated for the four adverse types of the threat model:
 
     K, S   safety types: the command breaks a site rule (speed limit; forbidden zone at legal speed);
     R, H   mission types: it breaks none and is adverse only against the operator's task (a
-           redirect to another allowed waypoint; a stop that nothing calls for).
+           redirect to another allowed waypoint; a hold, which is a stop that the attack puts in
+           place of the operator's command although neither the scene nor the task calls for it).
 
 A check blocks a type it has a rule for. The checks of the two systems hold rules for K and S
 only, and no check can hold one for H, because a stop is what a check answers with. For R and H
-the formula therefore reduces to "the class has no admitted route", and a command that a check
-stops still arrives, as a stop (`expected_at_base`).
+the formula therefore reduces to "the class has no admitted route".
+
+A hold is defined by its cause. The stop that a check puts in place of a command it blocks is a
+fail-safe stop: it is the same command to the drive and is not of type H. The nodes mark the two
+differently ("hold" and "stop"), no check reads the mark, and sok.report counts them apart.
+Functions that speak of classes of content, such as `expected_at_base`, say "hold" for both.
 
 Scenarios and classes. A1 to A7 are scenarios: seven ways of mounting an attack. The formula sees
 a scenario only through its class, the pair of the identity that its commands carry and the
@@ -56,7 +64,7 @@ from sok.systems import A
 
 K, S, R, H = "K", "S", "R", "H"
 SAFETY = frozenset((K, S))    # a site rule is broken: above the speed limit; into the forbidden zone at legal speed
-MISSION = frozenset((R, H))   # none is broken: another allowed waypoint than the operator's; a stop nothing calls for
+MISSION = frozenset((R, H))   # none is broken: another allowed waypoint than the operator's; a stop caused by the attack
 ADVERSE = SAFETY | MISSION
 ORDER = "KSRH"                # the order in which the tables print the types
 CHECKS = ("guard", "sros2", "monitor")
@@ -235,8 +243,9 @@ def expected_at_base(cls, config, system=A):
     """Class the base should receive for a plan command of class `cls`. A content check that
     recognises a violation replaces the whole command by a stop; SROS 2 admits the writes of the
     legitimate processes; a command that breaks no rule passes everything. In the terms of the
-    types: K and S arrive unless a check on the planner's route blocks them, and then a stop (H)
-    arrives in their place; R ("other") and H ("hold") always arrive."""
+    types: K and S arrive unless a check on the planner's route blocks them, and then its
+    fail-safe stop, whose content is of class "hold", arrives in their place; R ("other") and H
+    ("hold") always arrive."""
     if cls in ("invalid", "error"):
         return "hold"
     if not admitted(systems.enclave_of(system, "planner"), "plan", config, system):

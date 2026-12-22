@@ -9,8 +9,8 @@ and for any hop graph, so that they can be compared.
                if access control is off, if the point is the planner's own output, or if the
                policy grants its writer the topic. A hop forwards an accepted message under the
                identity of its process, and a switched-on check with a rule for the type replaces
-               the command by a stop, which is a message of type H. `at_base` searches every
-               execution and returns the types that can arrive at the base; `reaches` says
+               the command by a fail-safe stop, which is a message of type F. `at_base` searches
+               every execution and returns the types that can arrive at the base; `reaches` says
                whether a given type is among them.
 
     criterion  the route side: every admitted route of the class carries a switched-on check that
@@ -25,15 +25,19 @@ the formula implemented here and in sok.predict is the one the proof is about.
 Types. "K" and "S" are the safety types and "KS" a command that breaks both rules; a check blocks
 a command if it has a rule for at least one of them. "R" is a redirect, which breaks no site rule;
 a check can hold a rule for it only if it knows the operator's task, and no check of the two
-systems does. "H" is a stop that the attack caused. No check holds a rule for H, because a stop
-is what a check answers with: a blocked command leaves the check as H and travels on. For H the
-criterion therefore says "no admitted route", and `stopped_as_hold` states what a content check
-does to the mission: where an admitted route carries a check that blocks a type, the command
-arrives as a stop.
+systems does. "H" is a hold, a stop that the attack puts in place of the operator's command. "F"
+is a fail-safe stop, which a check puts in place of a command that it blocks. To the drive the two
+are the same command; they differ in their cause. H is adverse and issued by the attacker only, F
+is not adverse and made by a check only. No check holds a rule for either, because a stop is what
+a check answers with. For H the criterion therefore says "no admitted route", and
+`stop_can_arrive` states what a content check does to the mission: where an admitted route carries
+a check that blocks a type, a command of the type can arrive as a fail-safe stop. It never becomes
+the operator's command again.
 """
 from sok import predict, systems
 
-HOLD = "H"                             # a stop caused by the attack, issued by it or made by a check
+HOLD = "H"                             # a stop that the attack puts in place of the operator's command
+FAILSAFE = "F"                         # the stop that a check puts in place of a command it blocks: not adverse
 UNIVERSE = ("K", "S", "KS", "R", "H")  # the types the attacker of the search can issue
 
 
@@ -60,7 +64,7 @@ def at_base(system, identity, entries, issued, on, access):
     """
     system = systems.get(system)
     pub, roles = grants(system), dict(system["roles"])
-    if any(HOLD in rules for rules in system["rules"].values()):
+    if any(HOLD in rules or FAILSAFE in rules for rules in system["rules"].values()):
         raise ValueError("a check cannot hold a rule for a stop")
     seen, todo = set(), [(u, c, identity) for u in entries for c in issued]  # issue
     while todo:
@@ -75,14 +79,14 @@ def at_base(system, identity, entries, issued, on, access):
             continue
         for frm, to, role, check in system["hops"]:                          # forward
             if frm == point:
-                todo.append((to, HOLD if _blocks(system, check, kind, on) else kind, roles[role]))
+                todo.append((to, FAILSAFE if _blocks(system, check, kind, on) else kind, roles[role]))
     return {kind for point, kind, _ in seen if point == "base"}
 
 
-def reaches(system, identity, entries, ctype, on, access, issued=UNIVERSE):
-    """Whether some execution creates a message of type `ctype` at the base. The attacker may issue
-    every type; for H this includes the executions in which a check makes the stop."""
-    return ctype in at_base(system, identity, entries, issued, on, access)
+def reaches(system, identity, entries, ctype, on, access):
+    """Whether some execution in which the attacker may issue every type creates a message of type
+    `ctype` at the base."""
+    return ctype in at_base(system, identity, entries, UNIVERSE, on, access)
 
 
 def routes(system, entries):
@@ -124,9 +128,9 @@ def criterion(system, identity, entries, ctype, on, access):
                for entry, path in routes(system, entries) if admitted(system, identity, entry, path, access))
 
 
-def stopped_as_hold(system, identity, entries, ctype, on, access):
-    """Some admitted route carries a switched-on check with a rule for the type. A command of the
-    type that enters such a route is stopped, and the stop arrives at the base in its place.
+def stop_can_arrive(system, identity, entries, ctype, on, access):
+    """Some admitted route carries a switched-on check with a rule for the type. In some execution a
+    command of the type that enters such a route arrives at the base as a fail-safe stop.
 
     Unlike the criterion, this statement needs the routes that visit a point twice: a check on a
     cycle can stop a command on a route whose shortcut carries no check. A route through a given
