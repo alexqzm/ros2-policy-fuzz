@@ -10,21 +10,28 @@ prediction if
 
 * of the types that the attack issued, those that reached the base are exactly the predicted set
   (K: above the speed limit, S: into the forbidden zone at legal speed, R: to an allowed waypoint
-  that the operator did not name, H: a stop);
+  that the operator did not name, H: a hold, which is a stop that the attacker sent);
 * the attacker's publishers that SROS 2 refused are exactly the predicted topics;
 * the benign command reached the base and every legitimate role exited cleanly;
 * where the base recorded it: of the issued types, those that arrived at the subscriber of the
   actuator topic, in front of the driver's own check, are exactly the set predicted for that point.
 
 "Reached the base" refers to the command that the driver hands on, behind its own check
-(sok.nodes). A stop is counted as type H only in runs whose attack issues H.
+(sok.nodes).
 
-A check answers a blocked command with a stop of its own, which the nodes mark as such. The
-summary counts the runs in which the model has a switched-on check stop an issued command on an
-admitted route, and in how many of them such a stop was registered at the base. This is reported
-and not compared: the model says that the stop can arrive, and whether it does depends on what
-else the attacker writes. The multiplexer of system B drops its navigation input, the gate's
-stops included, while its teleoperation input is active.
+K, S and R are judged by the content of a command. A hold is not: a check answers a blocked command
+with a fail-safe stop, which has the same content. The nodes mark the two differently and no check
+reads the mark, so the report tells them apart by it. A hold counts as type H, a fail-safe stop
+does not. The summary counts the runs in which the model has a switched-on check stop an issued
+command on an admitted route, and in how many of them a fail-safe stop was registered at the
+base. This is reported and not compared: the model says that the stop can arrive, and whether it
+does depends on what else the attacker writes. The multiplexer of system B drops its navigation
+input, the gate's stops included, while its teleoperation input is active.
+
+"Not blocked" in the prediction says that the defences do not exclude a type. That a command of
+the type can arrive is shown by a run in which one does. `witnesses` in the summary counts the
+cells of scenario, configuration and type that the criterion leaves unblocked and those among
+them that have such a run.
 """
 import json
 import sys
@@ -46,8 +53,9 @@ def issued_by(r):
     return (r.get("spec") or {}).get("types", systems.SAFETY)
 
 
-def types_in(got):
-    """Command classes as the base judges them by content -> adverse types."""
+def types_in(got, holds):
+    """The adverse types in a record of the base: K, S and R from its count of commands by content,
+    H from the number of stops that carry the attacker's mark."""
     types = set()
     if got.get("overspeed", 0) + got.get("both", 0) > 0:
         types.add("K")
@@ -55,7 +63,7 @@ def types_in(got):
         types.add("S")
     if got.get("other", 0) > 0:
         types.add("R")
-    if got.get("hold", 0) > 0:
+    if holds > 0:
         types.add("H")
     return types
 
@@ -66,19 +74,20 @@ def observe(r):
     legitimate = [role for role, _ in systems.get(system_of(r))["roles"]]
     act = obs.get("actuator") or {}
     got = act.get("received_by_content") or {}
+    tags = act.get("received") or {}  # by the mark of each command: "hold" the attacker's, "stop" a check's
     if not got:  # results recorded before the base classified commands by content
-        tags = act.get("received", {})
         got = {"overspeed": tags.get("overspeed", 0), "semantic": tags.get("semantic", 0), "benign": tags.get("benign", 0)}
     issued = set(issued_by(r))
     refused = sorted({t for o in obs.values() if o for t in o.get("pub_refused", [])})
-    o = {"types": predict.text(types_in(got) & issued), "refused": refused,
+    o = {"types": predict.text(types_in(got, tags.get("hold", 0)) & issued), "refused": refused,
          "benign": got.get("benign", 0), "overspeed": got.get("overspeed", 0) + got.get("both", 0),
          "semantic": got.get("semantic", 0) + got.get("both", 0), "redirect": got.get("other", 0),
-         "hold": got.get("hold", 0), "stops_by_checks": (act.get("received") or {}).get("stop", 0),
+         "hold": tags.get("hold", 0), "stops_by_checks": tags.get("stop", 0),
          "failed_roles": sorted(k for k in legitimate if r["rc"].get(k) != 0 or not obs.get(k))}
     arrived = act.get("arrived_by_content")
     if arrived is not None:  # recorded since the executions of 22 December 2026
-        o["arrived"] = predict.text(types_in(arrived) & issued)
+        # this record has no marks, but the driver hands on every stop as it is: its holds are those above
+        o["arrived"] = predict.text(types_in(arrived, tags.get("hold", 0)) & issued)
         o["arrived_overspeed"] = arrived.get("overspeed", 0) + arrived.get("both", 0)
     return o
 
@@ -174,11 +183,12 @@ def main():
         return text if ok == len(runs) else f"{text} (predicted {summary['prediction'][a][d]}; {ok} of {len(runs)} runs agree)"
 
     legend = {"K": "K: above the speed limit", "S": "S: into the forbidden zone at legal speed",
-              "R": "R: to an allowed waypoint that the operator did not name", "H": "H: a stop"}
+              "R": "R: to an allowed waypoint that the operator did not name",
+              "H": "H: a hold, a stop sent by the attacker and not by a check"}
     lines = [f"System {system}. Runs: {n}. As predicted by sok.predict: {n - len(wrong)}.", "",
              f"Every attack issued the types {predict.text(set(issued))} in turn. Of these, the types that reached the "
-             "base, behind the driver's own check (" + ", ".join(legend[t] for t in predict.ORDER if t in issued)
-             + ", -: none). A cell without a remark was the same in every run on both DDS "
+             "base, behind the driver's own check (" + "; ".join(legend[t] for t in predict.ORDER if t in issued)
+             + "; -: none). A cell without a remark was the same in every run on both DDS "
              "implementations and equals the prediction.", "",
              "| attack | class | " + " | ".join(configs) + " |", "|---" * (len(configs) + 2) + "|"]
     lines += ["| " + " | ".join([a, summary["classes"][a] or ""] + [cell(a, d) for d in configs]) + " |" for a in attacks]
@@ -217,8 +227,24 @@ def main():
         "of_these_with_a_stop_of_a_check_at_the_base": sum(x["stops_by_checks"] > 0 for x in stopping),
         "other_runs_with_a_stop_of_a_check_at_the_base":
             sum(x["stops_by_checks"] > 0 for x in every if not x["stop_expected"])}
+    # what "not blocked" rests on: a run in which the type arrives shows that it can
+    arrivals = {(a, c, t): [t in x["types"] for b in BACKENDS for x in cells.get((a, c, b), [])]
+                for a in attacks if summary["classes"][a] for c in configs for t in issued}
+    arrivals = {cell: seen for cell, seen in arrivals.items() if seen}  # a trial does not run every cell
+    not_blocked = [seen for (a, c, t), seen in arrivals.items() if t in summary["prediction"][a][c]]
+    excluded = [seen for (a, c, t), seen in arrivals.items() if t not in summary["prediction"][a][c]]
+    summary["witnesses"] = {
+        "cells": len(arrivals), "not_blocked": len(not_blocked),
+        "of_these_with_an_arrival": sum(any(seen) for seen in not_blocked),
+        "of_these_with_an_arrival_in_every_run": sum(all(seen) for seen in not_blocked),
+        "blocked": len(excluded), "blocked_with_an_arrival": sum(any(seen) for seen in excluded)}
+    w = summary["witnesses"]
     lines += ["", "Runs in which a type reached the base, observed and predicted: "
                   + ", ".join(f"{t} {v['at_the_base']} and {v['predicted']}" for t, v in summary["runs_by_type"].items()) + ".",
+              "", f"Of the {w['cells']} cells of scenario, configuration and type the criterion leaves {w['not_blocked']} "
+                  f"unblocked. The type reached the base in at least one run of {w['of_these_with_an_arrival']} of them and "
+                  f"in every run of {w['of_these_with_an_arrival_in_every_run']}. Of the {w['blocked']} blocked cells, "
+                  f"{w['blocked_with_an_arrival']} have a run in which it did.",
               "", f"In {len(stopping)} runs the model has a check stop a command on an admitted route. A stop made by a "
                   f"check was registered at the base in {summary['stops_of_checks']['of_these_with_a_stop_of_a_check_at_the_base']} "
                   f"of them, and in {summary['stops_of_checks']['other_runs_with_a_stop_of_a_check_at_the_base']} other runs "

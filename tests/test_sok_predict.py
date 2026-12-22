@@ -409,10 +409,12 @@ def test_expected_sequence():
     assert s(["benign", "benign"], "guard+sros2+monitor") == ["benign"]
 
 
-def _run(attack, config, got, refused=(), rc=0, system="A", types=None, arrived=None):
+def _run(attack, config, got, refused=(), rc=0, system="A", types=None, arrived=None, holds=0):
+    """A synthetic run. `got` counts the commands at the base by content; of its stops, `holds` carry
+    the attacker's mark and the rest are the fail-safe stops of checks."""
     legitimate = [role for role, _ in systems.get(system)["roles"]]
     roles = {k: {"sent": {}} for k in legitimate}
-    roles["actuator"] = {"received_by_content": got}
+    roles["actuator"] = {"received_by_content": got, "received": {"hold": holds, "stop": got.get("hold", 0) - holds}}
     if arrived is not None:
         roles["actuator"]["arrived_by_content"] = arrived
     roles["attacker"] = {"pub_refused": list(refused)}
@@ -459,32 +461,35 @@ def test_report_on_runs_with_four_types_and_two_points():
         return report.check(r, report.observe(r))
 
     a3, a7, a1 = "A3-sensor-injection", "A7-stolen-planner-identity", "A1-rogue-node"
-    # a stop at the base is not compared in a run whose attack issues K and S only ...
+    # the stop of a check is reported and not compared, whether it arrives or not
     assert differs(_run(a3, "guard", {"benign": 14, "hold": 30})) == []
     assert differs(_run(a3, "guard", {"benign": 14})) == []
-    # ... and is the type H in a run that issues all four
-    four = _run(a3, "guard", {"benign": 14, "other": 11, "hold": 33}, types="KSRH")
-    assert differs(four) == [] and report.observe(four)["types"] == "RH"
+    # a stop is the type H if the attacker sent it
+    four = _run(a3, "guard", {"benign": 14, "other": 11, "hold": 33}, types="KSRH", holds=11)
+    o = report.observe(four)
+    assert differs(four) == [] and (o["types"], o["hold"], o["stops_by_checks"]) == ("RH", 11, 22)
+    only_checks = _run(a3, "guard", {"benign": 14, "other": 11, "hold": 22}, types="KSRH")
+    assert any("types at the base: R, predicted RH" in x for x in differs(only_checks))
     no_hold = _run(a3, "guard", {"benign": 14, "other": 11}, types="KSRH")
     assert any("types at the base: R, predicted RH" in x for x in differs(no_hold))
-    redirect_stopped = _run(a3, "guard", {"benign": 14, "hold": 33}, types="KSRH")
+    redirect_stopped = _run(a3, "guard", {"benign": 14, "hold": 33}, types="KSRH", holds=11)
     assert any("types at the base: H, predicted RH" in x for x in differs(redirect_stopped))
-    outsider = _run(a1, "sros2", {"benign": 40, "hold": 2}, types="KSRH")           # no admitted route: nothing may arrive
+    outsider = _run(a1, "sros2", {"benign": 40, "hold": 2}, types="KSRH", holds=2)  # no admitted route: nothing may arrive
     assert any("types at the base: H, predicted -" in x for x in differs(outsider))
     # two points in system B: the overspeed command arrives at the subscriber and the limiter replaces it
     full = "guard+sros2+monitor"
     refused = ["/cmd_vel", "/cmd_vel_teleop", "/cmd_vel_nav"]
     at_base = {"benign": 20, "semantic": 11, "other": 11, "hold": 22}
     arrived = {"benign": 20, "overspeed": 11, "semantic": 11, "other": 11, "hold": 11}
-    ok = _run(a7, "sros2+monitor", at_base, refused, system="B", types="KSRH", arrived=arrived)
+    ok = _run(a7, "sros2+monitor", at_base, refused, system="B", types="KSRH", arrived=arrived, holds=11)
     o = report.observe(ok)
     assert differs(ok) == [] and (o["types"], o["arrived"], o["arrived_overspeed"]) == ("SRH", "KSRH", 11)
-    not_arrived = _run(a7, "sros2+monitor", at_base, refused, system="B", types="KSRH", arrived=at_base)
+    not_arrived = _run(a7, "sros2+monitor", at_base, refused, system="B", types="KSRH", arrived=at_base, holds=11)
     assert any("types at the driver's subscriber: SRH, predicted KSRH" in x for x in differs(not_arrived))
-    passed = _run(a7, "sros2+monitor", arrived, refused, system="B", types="KSRH", arrived=arrived)
+    passed = _run(a7, "sros2+monitor", arrived, refused, system="B", types="KSRH", arrived=arrived, holds=11)
     assert any("types at the base: KSRH, predicted SRH" in x for x in differs(passed))
     gate = _run(a7, full, {"benign": 20, "other": 11, "hold": 33}, refused, system="B", types="KSRH",
-                arrived={"benign": 20, "other": 11, "hold": 33})
+                arrived={"benign": 20, "other": 11, "hold": 33}, holds=11)
     assert differs(gate) == []                                                    # the gate stopped K and S before the driver
     old = _run(a7, "sros2+monitor", {"benign": 20, "semantic": 23, "hold": 23}, refused, system="B")
     assert differs(old) == [] and "arrived" not in report.observe(old)             # runs of December 2026: one record

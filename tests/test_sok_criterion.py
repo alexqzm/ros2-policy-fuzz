@@ -38,8 +38,8 @@ def test_one_command_on_the_planners_route():
             arrives = ctype in at_base
             assert (predict.expected_at_base(cls, config, system) == cls) == arrives, (system["name"], cls, config)
             assert predict.expected_at_base(cls, config, system) in (cls, "hold")   # the planner's route is always admitted
-            # one route, always admitted: the command arrives, or the stop of a check arrives in its place
-            assert at_base == ({ctype} if arrives else {"H"})
+            # one route, always admitted: the command arrives, or the fail-safe stop of a check does in its place
+            assert at_base == ({ctype} if arrives else {"F"})
             if cls in ("other", "hold"):
                 assert arrives                                # no configuration stops a redirect or a hold
 
@@ -105,14 +105,17 @@ def test_criterion_equals_executions_on_random_pipelines():
                         verdicts[(frozenset(on), access)] = by_formula
                         compared += 1
                         blocked += by_formula
-                        if ctype == "H":
-                            continue
-                        # what a check does to the mission: a command of one type arrives as itself or as a
-                        # stop, and as a stop exactly when an admitted route carries a check that blocks it
+                        # what a check does to a command: it arrives as itself or as a fail-safe stop, never as
+                        # another adverse type, and as a stop exactly when an admitted route carries a check that
+                        # blocks it. No check blocks a hold.
                         alone = semantics.at_base(system, identity, entries, [ctype], on, access)
-                        made = semantics.stopped_as_hold(system, identity, entries, ctype, on, access)
-                        assert alone <= {ctype, "H"} and (ctype in alone) == (not by_formula)
-                        assert ("H" in alone) == made, (system, identity, entries, ctype, on, access)
+                        made = semantics.stop_can_arrive(system, identity, entries, ctype, on, access)
+                        assert alone <= {ctype, "F"} and (ctype in alone) == (not by_formula)
+                        assert ("F" in alone) == made, (system, identity, entries, ctype, on, access)
+                        assert not (made and ctype == "H")
+                        # where a check's stop can arrive a route is admitted, so provoking it gives an attacker
+                        # nothing that a hold of its own does not
+                        assert not made or semantics.reaches(system, identity, entries, "H", on, access)
                         conversions += 1
                         stopped += made
                 for (on, access), verdict in verdicts.items():     # monotone: more defence never unblocks
@@ -121,7 +124,7 @@ def test_criterion_equals_executions_on_random_pipelines():
                         assert all(verdicts[(frozenset(on | {c}), access)] for c in checks)
                     access_matters += verdict != verdicts[(on, not access)]
     assert compared == 1500 * 3 * 5 * 8 * 2 == 360000
-    assert conversions == 1500 * 3 * 4 * 8 * 2 == 288000
+    assert conversions == compared
     assert 0.2 < blocked / compared < 0.8            # neither side of the equivalence is vacuous
     assert 0.1 < stopped / conversions < 0.9
     assert access_matters > compared // 20           # and access control decides a fair share of the cases
@@ -190,24 +193,25 @@ def test_a_type_no_check_has_a_rule_for():
     assert semantics.exposed("B", "R") == {"/robot/planner", "/robot/gate", "/robot/teleop", "/robot/mux"}
 
 
-def test_a_stopped_command_arrives_as_a_hold():
-    """What a content check does to the mission. Where an admitted route of the class carries a
-    check that blocks a safety type, a command of that type on this route is replaced by a stop,
-    and the stop travels on to the base: the class is then not blocked for H."""
+def test_a_stopped_command_arrives_as_a_fail_safe_stop():
+    """Corollary 4. Where an admitted route of the class carries a check that blocks a safety type, a
+    command of that type on this route can arrive as a fail-safe stop. It arrives neither as a hold,
+    which only the attacker issues, nor as the operator's command. The class is then not blocked
+    for H, because the route is admitted and no check has a rule for a hold."""
     n = 0
     for system in (systems.A, systems.B):
         for attack, config, ctype in itertools.product(system["attacks"], predict.CONFIGS, "KS"):
             identity, entries = predict.entry(attack, system)
             on, access = semantics.split(config)
             alone = semantics.at_base(system, identity, entries, [ctype], on, access)
-            made = semantics.stopped_as_hold(system, identity, entries, ctype, on, access)
-            assert ("H" in alone) == made
+            made = semantics.stop_can_arrive(system, identity, entries, ctype, on, access)
+            assert alone <= {ctype, "F"} and ("F" in alone) == made
             assert (ctype in alone) == (ctype in predict.predict(attack, config, system))
             if made:
                 assert not predict.blocked(attack, "H", config, system)
             n += made
     assert n > 100
-    # the scenarios that act through the model: every safety command that is stopped arrives as a hold
+    # the scenarios that act through the model have one route: the command arrives, or the stop in its place
     for system in (systems.A, systems.B):
         planner = systems.enclave_of(system, "planner")
         for config, ctype in itertools.product(predict.CONFIGS, "KS"):
