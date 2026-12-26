@@ -1,221 +1,231 @@
 # ros2-policy-fuzz
 
-**Фаззинг ROS 2 с учётом состояния: соблюдают ли Fast DDS, Cyclone DDS и Zenoh одну и ту же политику доступа SROS 2, и что происходит с этой политикой после перезапусков, обновлений и истечения сроков**
+**Stateful fuzzing of ROS 2: do Fast DDS, Cyclone DDS and Zenoh enforce the same SROS 2 access control policy, and what happens to that policy after restarts, updates and expiry?**
 
-> Статус: исследовательский прототип. Этап 1 готов: образ с тремя rmw, узел-зонд, эталонная модель для одиночных событий, оракулы O1 и O2, ручной корпус. Отчёт: [docs/STAGE1.ru.md](docs/STAGE1.ru.md). Этап 2 готов: сценарии с состоянием (топики и сервисы), роли нарушителя, генератор, прогон на Jazzy, Kilted и Lyrical. Отчёт: [docs/STAGE2.ru.md](docs/STAGE2.ru.md).
-
----
-
-## Содержание
-
-1. [Зачем это нужно](#1-зачем-это-нужно)
-2. [Как политика доступа ROS 2 превращается в правила реализаций](#2-как-политика-доступа-ros-2-превращается-в-правила-реализаций)
-3. [Что уже известно и чего не хватает](#3-что-уже-известно-и-чего-не-хватает)
-4. [Исследовательские вопросы](#4-исследовательские-вопросы)
-5. [Метод: сценарии с состоянием и три оракула](#5-метод-сценарии-с-состоянием-и-три-оракула)
-6. [Эталонная модель политики](#6-эталонная-модель-политики)
-7. [Классы расхождений](#7-классы-расхождений)
-8. [План экспериментов и метрики](#8-план-экспериментов-и-метрики)
-9. [Архитектура прототипа](#9-архитектура-прототипа)
-10. [Дорожная карта](#10-дорожная-карта)
-11. [Безопасность и ответственное раскрытие](#11-безопасность-и-ответственное-раскрытие)
-12. [Связанные работы](#12-связанные-работы)
-13. [Глоссарий](#13-глоссарий)
-14. [Лицензия и цитирование](#14-лицензия-и-цитирование)
+> Status: research prototype. Stage 1 is done: an image with three rmw implementations, a probe node, a reference model for single events, oracles O1 and O2, and a hand-written corpus. Report: [docs/STAGE1.ru.md](docs/STAGE1.ru.md) (in Russian). Stage 2 is done: stateful scenarios for topics and services, attacker roles, a generator, and runs on Jazzy, Kilted and Lyrical. Report: [docs/STAGE2.ru.md](docs/STAGE2.ru.md) (in Russian). Sections 5 to 8 describe the method and the experiments as planned; the [roadmap](#10-roadmap) lists what already exists.
 
 ---
 
-## 1. Зачем это нужно
+## Contents
 
-ROS 2 управляет роботами, беспилотниками и промышленными манипуляторами. Узлы обмениваются командами и данными датчиков через промежуточный слой (DDS или Zenoh, который с выпуска Kilted имеет первый уровень поддержки и доступен также в Jazzy). Защиту этого обмена в ROS 2 обеспечивает SROS 2: у каждого узла есть сертификат (анклав), а **политика доступа** перечисляет, какой узел в какие темы может публиковать, на какие подписываться, какие сервисы и действия вызывать.
+1. [Motivation](#1-motivation)
+2. [How an SROS 2 policy becomes implementation rules](#2-how-an-sros-2-policy-becomes-implementation-rules)
+3. [What is known and what is missing](#3-what-is-known-and-what-is-missing)
+4. [Research questions](#4-research-questions)
+5. [Method: stateful scenarios and three oracles](#5-method-stateful-scenarios-and-three-oracles)
+6. [Reference model of the policy](#6-reference-model-of-the-policy)
+7. [Discrepancy classes](#7-discrepancy-classes)
+8. [Experiment plan and metrics](#8-experiment-plan-and-metrics)
+9. [Architecture of the prototype](#9-architecture-of-the-prototype)
+10. [Roadmap](#10-roadmap)
+11. [Security and responsible disclosure](#11-security-and-responsible-disclosure)
+12. [Related work](#12-related-work)
+13. [Glossary](#13-glossary)
+14. [License and citation](#14-license-and-citation)
 
-Политика пишется один раз, в одном файле, на уровне понятий ROS 2. Соблюдают же её разные программы, и каждая понимает её по-своему:
+---
 
-* для DDS инструмент `sros2` переводит политику через XSLT-шаблон в подписанные файлы `permissions.xml` и `governance.xml` по стандарту OMG DDS-Security, а проверяют их встроенные модули контроля доступа Fast DDS или Cyclone DDS;
-* для Zenoh утилита `zenoh_security_tools` переводит ту же политику в правила ACL в конфигурации сессии и маршрутизатора Zenoh, а проверяет их уже Zenoh, по своим правилам сопоставления ключевых выражений и в других точках сети.
+## 1. Motivation
 
-Получается цепочка преобразований «политика → артефакты → решение реализации о доступе», и на каждом звене смысл может разойтись. Подпись на `permissions.xml` доказывает, что файл выпустил владелец ключа, но не доказывает, что реализация примет те же решения, что задумывал автор политики.
+ROS 2 runs robots, drones and industrial manipulators. Its nodes exchange commands and sensor data through a middleware: DDS, or Zenoh, which has had Tier 1 support since the Kilted release and is also available in Jazzy. SROS 2 protects this exchange. Each node has a certificate (its enclave), and an **access control policy** lists which node may publish to which topics, which topics it may subscribe to, and which services and actions it may call.
 
-Такие расхождения уже находили вручную. В 2019 году в Fast-RTPS (предшественник Fast DDS) обнаружили, что при проверке разрешений перепутаны аргументы `fnmatch` при сопоставлении тем и не проверяются разделы (partitions) удалённых участников ([White et al., 2019](https://arxiv.org/abs/1908.05310)). В 2022 году проверка моделей на уровне ROS 2 показала, что отозванные права продолжают действовать: старые подписанные файлы разрешений не отзываются, а узел, который не перезапускается, сохраняет прежние права ([Deng et al., CCS 2022](https://dl.acm.org/doi/10.1145/3548606.3560681)). Второй пример важен для метода: ошибка проявляется **не на одном входе, а на последовательности событий** (выдали права, изменили политику, кто-то не перезапустился).
+The policy is written once, in one file, in ROS 2 terms. It is enforced by different programs, and each of them reads it in its own way:
 
-Существующие фаззеры ROS 2 и DDS ищут падения, зависания и срабатывания санитайзеров (раздел 3). Ошибка контроля доступа обычно ничего не роняет: узел просто получает сообщение, которое не должен был получить. Чтобы её заметить, нужен оракул, который знает, **что должно было произойти** по политике.
+* For DDS, the `sros2` tool translates the policy with an XSLT template into `permissions.xml`, adds a `governance.xml` with the rules for the whole domain, and signs both files as the OMG DDS-Security standard requires. The built-in access control plugins of Fast DDS or Cyclone DDS enforce them.
+* For Zenoh, the `zenoh_security_tools` utility translates the same policy into ACL rules in the configuration of the Zenoh session and router. Zenoh itself enforces them, with its own matching rules for key expressions and at other points of the network.
 
-Цель проекта: **систематически генерировать политики SROS 2 и сценарии с состоянием (запуски, перезапуски, переназначение имён, обновление политики, истечение сроков), исполнять их на настоящих узлах ROS 2 поверх Fast DDS, Cyclone DDS и Zenoh, и сравнивать фактическую доставку сообщений с эталонной моделью политики и между реализациями.**
+The result is a chain of translations, policy → artifacts → the access decision of an implementation, and the meaning can change at every link. The signature on `permissions.xml` proves that the file was issued by the holder of the key. It does not prove that the implementation will make the decisions that the author of the policy had in mind.
 
-## 2. Как политика доступа ROS 2 превращается в правила реализаций
+Such discrepancies have been found before, by hand and with model checking. In 2019, two were found in Fast-RTPS (the predecessor of Fast DDS): the permission check passed the arguments of `fnmatch` in the wrong order when it matched topics, and it did not check the partitions of remote participants ([White et al., 2019](https://arxiv.org/abs/1908.05310)). In 2022, model checking at the level of ROS 2 showed that revoked permissions stay in force: old signed permission files are never revoked, and a node that does not restart keeps its old permissions ([Deng et al., CCS 2022](https://dl.acm.org/doi/10.1145/3548606.3560681)). The second example matters for the method, because the bug appears **not on a single input but on a sequence of events** (permissions were issued, the policy changed, one node did not restart).
 
-Ниже то, что проверено по исходному коду `ros2/sros2` (ветка по состоянию на ноябрь 2026) и `ros2/rmw_zenoh` (декабрь 2026). Именно эти детали дают точки, где смысл может разойтись.
+Existing ROS 2 and DDS fuzzers mostly look for crashes, hangs and sanitizer reports (section 3). An access control bug usually crashes nothing: a node simply receives a message that it should not have received. To notice this, an oracle has to know **what should have happened** under the policy.
 
-**Политика SROS 2** (`policy.xsd`). Политика состоит из анклавов, в анклаве профили узлов (`ns`, `node`), в профиле списки тем, сервисов и действий с квалификаторами `ALLOW` или `DENY` для публикации и подписки, запроса и ответа, вызова и исполнения. Имена тем имеют тип `Expression`, то есть это не только точные имена: схема не запрещает шаблоны. Поддерживается подстановка `~` вместо имени узла.
+The goal of this project is to **generate SROS 2 policies and stateful scenarios systematically (starts, restarts, name remapping, policy updates, expiry), run them on real ROS 2 nodes over Fast DDS, Cyclone DDS and Zenoh, and compare the actual message delivery with a reference model of the policy and between the implementations.**
 
-**Перевод для DDS** (`templates/dds/permissions.xsl`):
+## 2. How an SROS 2 policy becomes implementation rules
 
-* темы ROS 2 переименовываются по соглашению rmw: публикация и подписка `rt/<имя>`, запрос сервиса `rq/<имя>Request`, ответ `rr/<имя>Reply`, действия раскладываются на пять служебных сервисов и тем `_action/...`;
-* сначала выводится `deny_rule` со всеми запретами, затем `allow_rule`, в конце `<default>DENY</default>`;
-* срок действия разрешений задаётся элементом `validity` (`not_before`, `not_after`), общий для всего файла;
-* сам файл подписывается ключом центра разрешений хранилища ключей.
+The details below were checked against the source code of `ros2/sros2` (as of November 2026) and `ros2/rmw_zenoh` (December 2026). They are the points where the meaning can diverge.
 
-По стандарту DDS-Security правила одного субъекта проверяются по порядку, и решение даёт первое подходящее правило; темы сопоставляются как шаблоны в стиле `fnmatch`, учитываются и разделы. В шаблоне `fnmatch` без флага `FNM_PATHNAME` символ `*` совпадает и с `/`.
+**The SROS 2 policy** (`policy.xsd`). A policy consists of enclaves. An enclave holds node profiles (`ns`, `node`), and a profile lists topics, services and actions with the qualifier `ALLOW` or `DENY` for publish and subscribe, request and reply, call and execute. Topic names have the type `Expression`, so they are not limited to exact names: the schema does not forbid wildcards. `~` can stand for the name of the node.
 
-**Перевод для Zenoh** (`zenoh_security_tools/src/config_generator.cpp`):
+**Translation for DDS** (`templates/dds/permissions.xsl`):
 
-* каждое имя темы или сервиса превращается в ключевое выражение `<domain_id>/<имя без начального />/*/*` (два последних сегмента соответствуют типу и хешу типа), отдельно добавляются выражения для служебных запросов `@adv/...`;
-* подстановка `~` выполняется функцией `check_name` (заменяет первое вхождение);
-* по умолчанию в конфигурации ставится `default_permission: deny`;
-* правила ACL в Zenoh применяются к потокам `ingress` и `egress` на конкретной сессии или маршрутизаторе, а не на удалённом участнике, как в DDS.
+* ROS 2 names are mapped by the rmw convention: publish and subscribe become `rt/<name>`, a service request `rq/<name>Request`, a reply `rr/<name>Reply`, and an action is split into five internal services and topics `_action/...`;
+* a `deny_rule` with all prohibitions comes first, then an `allow_rule`, and `<default>DENY</default>` at the end;
+* the validity period of the permissions is set by the `validity` element (`not_before`, `not_after`), one for the whole file;
+* the file is signed with the key of the keystore's permissions CA.
 
-В ключевых выражениях Zenoh `*` совпадает ровно с одним сегментом пути и не пересекает `/`, а `**` с любым числом сегментов. Поэтому один и тот же шаблон в политике, например `/robot/*`, после двух переводов может означать разное. Проверить, так ли это на практике, и что ещё различается, должен эксперимент (гипотезы H1–H4 в разделе 7).
+Under the DDS-Security standard, the rules of one subject are checked in order and the first matching rule decides. Topics are matched as `fnmatch`-style patterns, and partitions are taken into account as well. In `fnmatch` without the `FNM_PATHNAME` flag, `*` also matches `/`.
 
-**Где принимается решение.** В DDS проверку делают оба участника: при обнаружении и рукопожатии они обмениваются подписанными файлами разрешений и сопоставляют их с темами. В Zenoh решение принимает тот узел сети, на котором настроен ACL. Если сообщение может пройти другим путём (прямое соединение между узлами без маршрутизатора, другой режим сессии), набор проверок другой.
+**Translation for Zenoh** (`zenoh_security_tools/src/config_generator.cpp`):
 
-## 3. Что уже известно и чего не хватает
+* every topic or service name becomes a key expression `<domain_id>/<name without the leading />/*/*` (the last two segments are the type and the type hash), and expressions for the internal `@adv/...` queries are added separately;
+* `~` is substituted by the function `check_name`, which replaces the first occurrence;
+* the configuration sets `default_permission: deny` by default;
+* Zenoh applies ACL rules to the `ingress` and `egress` flows of a particular session or router, not at the remote participant as DDS does.
 
-### 3.1. Фаззинг ROS 2: сильный по поиску падений, слабый по оракулам смысла
+In Zenoh key expressions, `*` matches exactly one path segment and does not cross `/`, while `**` matches any number of segments. The same pattern in a policy, for example `/robot/*`, can therefore mean different things after the two translations. Whether it does in practice, and what else differs, is for the experiment to show (hypotheses H1–H4 in section 7).
 
-Исходная формулировка темы опиралась на фаззинг ROS 2 «с учётом состояния и обратных вызовов». Эта линия уже плотно занята.
+**Where the decision is made.** In DDS both participants check: during discovery and the handshake they exchange signed permission files and match them against the topics. In Zenoh the decision is made by the network node on which the ACL is configured. If a message can take another path (a direct connection between nodes without a router, a different session mode), the set of checks is different.
 
-* **RoboFuzz** ([Kim et al., ESEC/FSE 2022](https://gts3.org/assets/papers/2022/kim:robofuzz.pdf)): фаззинг ROS 2 с семантическими оракулами для физических свойств (расхождение датчиков, ошибка управления), в том числе на реальных роботах.
-* **ROZZ** ([Xie et al., ICRA 2022](https://sites.google.com/view/rozz-fuzzing)): многомерные входы (параметры, сообщения, порядок сообщений), распределённое покрытие ветвей по нескольким узлам, проверка свойств.
-* **ROFER** ([ASPLOS 2024](https://dl.acm.org/doi/10.1145/3620665.3640425)): фаззинг с обратной связью по сообщениям и планированием измерений входа.
-* **R2D2** ([Shen et al., ISSTA 2024](https://dl.acm.org/doi/pdf/10.1145/3650212.3652111)): в исходной формулировке темы это и есть опорная работа «Enhancing ROS System Fuzzing through Callback Tracing». Трассировщики в слоях RCL и rclcpp записывают регистрацию и исполнение обратных вызовов и передачу сообщений; обратная связь строится по последовательностям обратных вызовов, задержкам и пропускной способности вместо покрытия кода. 39 новых ошибок (24 в среде исполнения ROS 2, 15 в приложениях) на Navigation2, TurtleBot3, Turtlesim и Autoware. Оракул: падения процесса, ASan и TSan. Нарушения временных ограничений авторы оставили на будущее; исходный код в статье не опубликован.
-* ROCF (жизненный цикл узлов ROS 2), ros2_fuzz, RPFuzz, «Broken in Transit» (внедрение на границе DDS и сериализации) описаны в обзоре [Yang et al., Applied Sciences 2026](https://www.mdpi.com/2076-3417/16/14/7250).
+## 3. What is known and what is missing
 
-Обзор 2026 года по 92 работам называет открытыми проблемами достижение глубокого состояния, детерминированное воспроизведение порядка обратных вызовов, межузловую диагностику, переносимость семантических оракулов и отсутствие общего эталона. **Безопасность SROS 2 и контроль доступа как цель фаззинга в обзоре не рассматриваются.** Обзор тестирования в робототехнике [Chur et al., 2026](https://arxiv.org/abs/2602.02293) тоже перечисляет фаззеры (RoboFuzz, ROZZ, PHYS-FUZZ, RVFuzzer, MDPFuzz и другие) без единой работы о контроле доступа.
+### 3.1. Fuzzing ROS 2: strong at finding crashes, weak on semantic oracles
 
-Ещё одна работа с ведомым обратными вызовами фаззером дала бы небольшой прирост к R2D2. Поэтому тема уточнена: состояние и обратные вызовы остаются частью метода (сценарий это последовательность событий, а наблюдение идёт через обратные вызовы зондов), но целью становится **соблюдение политики доступа**, где оракулы смысла пока не строил никто.
+The project started from the idea of ROS 2 fuzzing "guided by state and callbacks". That line of work is already crowded.
 
-### 3.2. Фаззинг DDS: конфигурация безопасности почти не меняется
+* **RoboFuzz** ([Kim and Kim, ESEC/FSE 2022](https://gts3.org/assets/papers/2022/kim:robofuzz.pdf)): ROS 2 fuzzing with correctness oracles (violations of specifications and of physical laws, differences between the simulated and the real robot) and feedback from sensor inconsistency and control error. Some of the tests ran on real robots.
+* **ROZZ** ([Xie et al., ICRA 2022](https://doi.org/10.1109/ICRA46639.2022.9811701)): inputs in several dimensions (user data, parameters, sensor messages), temporal mutation (messages are dropped, resent or reordered), and branch coverage across several nodes.
+* **ROFER** ([Bai et al., ASPLOS 2024](https://dl.acm.org/doi/10.1145/3620665.3640425)): message-guided fuzzing with scheduling of the input dimensions.
+* **R2D2** ([Shen et al., ISSTA 2024](https://dl.acm.org/doi/pdf/10.1145/3650212.3652111)): "Enhancing ROS System Fuzzing through Callback Tracing", the paper that the original idea was based on. Tracers in the RCL and rclcpp layers record the registration and execution of callbacks and the passing of messages. The feedback is built from callback sequences, latency and throughput instead of code coverage. It found 39 new bugs (24 in the ROS 2 runtime, 15 in applications) on Navigation2, TurtleBot3, Turtlesim and Autoware. The oracle is process crashes, ASan and TSan. The authors leave violations of timing constraints to future work, and the paper does not publish the source code.
+* ROCF (the lifecycle of ROS 2 nodes), ros2_fuzz, RPFuzz and "Broken in Transit" (injection at the boundary between DDS and serialization) are described in the survey by [Yang et al., Applied Sciences 2026](https://www.mdpi.com/2076-3417/16/14/7250).
 
-* **DDSFuzz** ([Ryu et al., ASE 2024](https://dl.acm.org/doi/10.1145/3691620.3695073), [код](https://github.com/SecThings/ddsfuzz)): дифференциальный фаззинг Fast DDS, Cyclone DDS и OpenDDS с учётом топологии сети и QoS; 20 ошибок, 7 CVE. В описании среди входов названы и настройки безопасности. По исходному коду (`core/Fuzzer/lib/Fuzzer_SecurityUtility.cpp`, последний коммит сентябрь 2025) файлы `governance.xml` и `permissions.xml` строятся из фиксированного шаблона: случайный выбор флагов защиты закомментирован, все виды защиты `NONE`, темы перечислены точными именами, шаблонов, разделов, сроков и запретов, пересекающихся с разрешениями, нет. Оракул сравнивает поведение реализаций и ловит падения, а не решения о доступе.
-* [Trend Micro, 2022](https://documents.trendmicro.com/assets/white_papers/wp-a-security-analysis-of-the-data-distribution-service-dds-protocol.pdf): анализ безопасности DDS, фаззинг разборщиков, серия CVE в реализациях.
-* В декабре 2026 года в Fast DDS исправлены три ошибки разбора файлов безопасности: пустые `not_after` в `permissions.xml` ([CVE-2026-45094](https://www.strix.ai/cve/CVE-2026-45094)) и `topic_expression` в `governance.xml` ([CVE-2026-45095](https://zerohour.day/cves/CVE-2026-45095)) приводят к разыменованию нулевого указателя. Это снова падения. Что разборщик решает на корректном, но хитром файле, такие находки не проверяют.
-* Набор тестов совместимости OMG ([omg-dds/dds-rtps](https://github.com/omg-dds/dds-rtps), обновлён в декабре 2026) проверяет обмен между реализациями по RTPS, но тестов DDS-Security в нём нет.
+That survey of 92 works names these open problems: reaching deep states, controlling scheduling and replay, diagnosing failures, porting semantic oracles, and the lack of a shared benchmark. **It does not consider SROS 2 security or access control as a fuzzing target.** The review of software testing in robotics by [Chur et al., 2026](https://arxiv.org/abs/2602.02293) also lists fuzzers (RoboFuzz, ROZZ, PHYS-FUZZ, RVFuzzer, MDPFuzz and others), and none of them targets access control.
 
-### 3.3. Анализ безопасности SROS 2: вручную и на моделях
+Another callback-guided fuzzer would add little to R2D2. The topic was therefore narrowed: state and callbacks remain part of the method (a scenario is a sequence of events, and the probes observe through callbacks), but the target is now **enforcement of the access control policy**, for which, to our knowledge, nobody has built semantic oracles yet.
 
-* [White et al., 2019](https://arxiv.org/abs/1908.05310): пассивная разведка по открытым при рукопожатии файлам разрешений; попутно найдены две ошибки сопоставления в Fast-RTPS (перепутанные аргументы `fnmatch`, непроверенные разделы).
-* [Deng et al., CCS 2022](https://dl.acm.org/doi/10.1145/3548606.3560681): модель ROS 2 на CSP# и проверка шести требований в PAT. Найдены подмена файлов разрешений старыми, но подписанными версиями, сохранение прав неперезапущенным узлом, незащищённые настройки по умолчанию. Модель охватывает пример «talker и listener» из двух узлов и двух тем на Fast DDS; сравнения реализаций нет.
-* [Mayoral-Vilches, 2025](https://arxiv.org/abs/2506.15343): диссертация о наступательной кибербезопасности роботов, в том числе об атаках на ROS 2 и DDS.
+### 3.2. Fuzzing DDS: the security configuration hardly changes
 
-### 3.4. Пробел
+* **DDSFuzz** ([Ryu et al., ASE 2024](https://dl.acm.org/doi/10.1145/3691620.3695073), [code](https://github.com/SecThings/ddsfuzz)): differential fuzzing of Fast DDS, Cyclone DDS and OpenDDS that varies the network topology and QoS; 20 bugs, 7 CVEs. The paper also names security settings among the inputs. In the source code (`core/Fuzzer/lib/Fuzzer_SecurityUtility.cpp`, last commit in September 2025), however, `governance.xml` and `permissions.xml` are built from a fixed template: the random choice of protection flags is commented out, every protection kind is `NONE`, topics are listed by exact name, and there are no wildcards, partitions, validity periods or deny rules that overlap with allow rules. The oracle compares the behavior of the implementations and catches crashes. It does not look at access decisions.
+* [Trend Micro, 2022](https://documents.trendmicro.com/assets/white_papers/wp-a-security-analysis-of-the-data-distribution-service-dds-protocol.pdf): a security analysis of DDS, fuzzing of the parsers, a series of CVEs in the implementations.
+* In December 2026, three bugs in how Fast DDS parses its security files were published: an empty `not_after` ([CVE-2026-45094](https://osv.dev/vulnerability/CVE-2026-45094)) and an empty root element ([CVE-2026-45096](https://osv.dev/vulnerability/CVE-2026-45096)) in `permissions.xml`, and an empty `topic_expression` in `governance.xml` ([CVE-2026-45095](https://osv.dev/vulnerability/CVE-2026-45095)). Each of them leads to a null pointer dereference. These are crashes again. Such findings say nothing about what the parser decides on a file that is valid but tricky.
+* The OMG interoperability test suite ([omg-dds/dds-rtps](https://github.com/omg-dds/dds-rtps), updated in December 2026) checks the exchange between implementations over RTPS but contains no DDS-Security tests.
 
-Никто не проверял систематически, **совпадают ли решения о доступе разных реализаций с политикой SROS 2**, особенно на последовательностях событий, где проявляются ошибки вроде найденных в CCS 2022. Появление второго, не-DDS пути исполнения политики (Zenoh, в том числе в Jazzy) делает вопрос острее: одна политика теперь переводится двумя независимыми программами в две разные модели безопасности.
+### 3.3. Security analysis of SROS 2: by hand and on models
 
-## 4. Исследовательские вопросы
+* [White et al., 2019](https://arxiv.org/abs/1908.05310): passive reconnaissance from the permission files that the handshake sends in the clear; along the way, two matching bugs were found in Fast-RTPS (swapped `fnmatch` arguments, unchecked partitions).
+* [Deng et al., CCS 2022](https://dl.acm.org/doi/10.1145/3548606.3560681): a model of ROS 2 in CSP# and a check of six requirements with the PAT model checker. Among the vulnerabilities found: permission files can be replaced with old but signed versions, a node that is not restarted keeps its permissions, and the default settings sign messages without encrypting them. The model covers the talker and listener example with two nodes and two topics on Fast DDS; implementations are not compared.
+* [Mayoral-Vilches, 2025](https://arxiv.org/abs/2506.15343): a thesis on offensive robot cybersecurity, including attacks on ROS 2 and DDS.
 
-* **RQ1.** Совпадают ли фактические решения о доступе Fast DDS, Cyclone DDS и Zenoh с эталонной моделью политики SROS 2 на одиночных событиях (запуск, публикация, подписка, вызов)? Какие классы расхождений встречаются?
-* **RQ2.** Какие расхождения проявляются только на последовательностях событий (обновление политики, перезапуск части узлов, истечение срока, переназначение имён), и какой длины последовательности для этого нужны?
-* **RQ3.** Где возникает расхождение: в переводе политики (`sros2`, `zenoh_security_tools`), в разборе артефактов или в проверке во время работы? Можно ли автоматически указать звено?
-* **RQ4.** Насколько генерация сценариев с учётом состояния эффективнее генерации независимых политик и одиночных событий по числу найденных классов и времени до первого расхождения?
-* **RQ5.** Сколько расхождений дают избыточный доступ (опасная сторона) и сколько недостаточный (отказ в работе), и какие из них достижимы атакующим с действительным сертификатом другого узла?
+### 3.4. The gap
 
-## 5. Метод: сценарии с состоянием и три оракула
+To our knowledge, nobody has checked systematically **whether the access decisions of different implementations agree with the SROS 2 policy**, especially on sequences of events, where bugs like those of the CCS 2022 paper appear. The arrival of a second, non-DDS way to enforce the policy (Zenoh, in Jazzy as well) makes the question more pressing: two independent programs now translate one policy into two different security models.
 
-### 5.1. Сценарий
+## 4. Research questions
 
-Сценарий это пара «политика + последовательность событий»:
+* **RQ1.** Do the actual access decisions of Fast DDS, Cyclone DDS and Zenoh agree with the reference model of the SROS 2 policy on single events (start, publish, subscribe, call)? Which classes of discrepancy occur?
+* **RQ2.** Which discrepancies appear only on sequences of events (policy update, restart of some of the nodes, expiry, name remapping), and how long do the sequences have to be?
+* **RQ3.** Where does a discrepancy arise: in the translation of the policy (`sros2`, `zenoh_security_tools`), in the parsing of the artifacts or in the check at run time? Can the faulty link be identified automatically?
+* **RQ4.** How much more effective is stateful scenario generation than the generation of independent policies and single events, measured by the number of classes found and the time to the first discrepancy?
+* **RQ5.** How many discrepancies give excess access (the dangerous side) and how many give insufficient access (loss of availability), and which of them can be reached by an attacker who holds a valid certificate of another node?
 
-* **политика**: анклавы, профили узлов, правила для тем, сервисов и действий, в том числе шаблоны, `~`, пересекающиеся `ALLOW` и `DENY`, пространства имён;
-* **события**: запуск зонда с анклавом E и именем N; публикация в тему T; подписка; вызов сервиса; переназначение имени темы или пространства имён при запуске (`--ros-args -r`); перезапуск узла; выпуск новой политики и перегенерация артефактов; замена файла разрешений на старую подписанную версию; сдвиг срока действия (`not_before` в будущем, `not_after` в прошлом); смена режима сети (для Zenoh: через маршрутизатор или напрямую).
+## 5. Method: stateful scenarios and three oracles
 
-Узлы-зонды одинаковы для всех реализаций: универсальный узел на `rclpy`, который публикует сообщения с уникальными номерами и в обратных вызовах подписки записывает, что получил, от кого и когда. Состояние системы описывается тем, какие узлы запущены, с какой версией артефактов, и какие пары узлов уже прошли обнаружение и рукопожатие.
+### 5.1. Scenario
 
-### 5.2. Генерация
+A scenario is a policy together with a sequence of events:
 
-* **Политики** генерируются по грамматике `policy.xsd` с акцентом на рискованные конструкции: шаблоны с `*`, `?`, `[...]`, `**`, вложенные пространства имён, `~`, одинаковые темы под `ALLOW` и `DENY` в разных списках, пустые и повторяющиеся элементы.
-* **Последовательности событий** генерируются с учётом состояния: следующее событие выбирается из допустимых в текущем состоянии (нельзя перезапустить незапущенный узел), с приоритетом событий, которые меняют права у уже работающих узлов.
-* **Обратная связь** не по покрытию кода, а по новизне наблюдений: новый вектор решений «пара узлов × тема × направление», новое расхождение между реализациями, новое состояние по рукопожатиям. Покрытие кода модулей безопасности собирается для отчёта.
+* **policy**: enclaves, node profiles, and rules for topics, services and actions, including wildcards, `~`, overlapping `ALLOW` and `DENY`, and namespaces;
+* **events**: starting a probe with enclave E and name N; publishing to topic T; subscribing; calling a service; remapping a topic name or a namespace at start (`--ros-args -r`); restarting a node; issuing a new policy and regenerating the artifacts; replacing a permission file with an old signed version; shifting the validity period (`not_before` in the future, `not_after` in the past); changing the network mode (for Zenoh, through a router or directly).
 
-### 5.3. Материализация и исполнение
+The probe nodes are the same for all implementations: a general-purpose `rclpy` node that publishes messages with unique numbers and records in its subscription callbacks what it received, from whom and when. The state of the system is described by which nodes are running, with which version of the artifacts, and which pairs of nodes have already completed discovery and the handshake.
 
-Сценарий переводится в настоящие артефакты штатными инструментами: `ros2 security create_keystore`, `create_enclave`, `create_permission` (или генерация из политики), для Zenoh `zenoh_security_tools generate_configs`. Затем каждый сценарий исполняется трижды, по разу на `rmw_fastrtps_cpp`, `rmw_cyclonedds_cpp` и `rmw_zenoh_cpp`, в изолированной сети (контейнер или сетевое пространство имён) с `ROS_SECURITY_ENABLE=true` и `ROS_SECURITY_STRATEGY=Enforce` для DDS. Чтобы исключить случайные потери, каждое наблюдение «не доставлено» подтверждается повтором с ожиданием обнаружения.
+### 5.2. Generation
 
-### 5.4. Оракулы
+* **Policies** are generated from the grammar in `policy.xsd` with a focus on risky constructs: wildcards with `*`, `?`, `[...]`, `**`, nested namespaces, `~`, the same topics under `ALLOW` and `DENY` in different lists, empty and repeated elements.
+* **Sequences of events** are generated with the state in mind: the next event is chosen from those that are possible in the current state (a node that is not running cannot be restarted), with priority for events that change the permissions of nodes already running.
+* **Feedback** comes from the novelty of the observations, not from code coverage: a new vector of decisions (pair of nodes × topic × direction), a new discrepancy between implementations, a new handshake state. Code coverage of the security plugins is collected for the report.
 
-* **O1, эталонная модель.** Для каждого события модель политики (раздел 6) говорит, должна ли пройти операция. Расхождение с фактом это кандидат в ошибку.
-* **O2, дифференциальный.** Реализации сравниваются между собой. Он ловит то, в чём модель может ошибаться, и отделяет общую ошибку перевода от ошибки одной реализации.
-* **O3, метаморфный.** Преобразования, не меняющие смысл политики, не должны менять решения: согласованное переименование узлов и тем, разбиение профиля на два, перестановка списков, замена шаблона эквивалентным перечнем, добавление правила для несуществующей темы.
+### 5.3. Materialization and execution
 
-Падения, зависания и срабатывания санитайзеров записываются как побочный результат, но не являются целью.
+A scenario is turned into real artifacts with the standard tools: `ros2 security create_keystore`, `create_enclave`, `create_permission` (or generation from the policy) and, for Zenoh, `zenoh_security_tools generate_configs`. Each scenario is then executed three times, once each on `rmw_fastrtps_cpp`, `rmw_cyclonedds_cpp` and `rmw_zenoh_cpp`, in an isolated network (a container or a network namespace), with `ROS_SECURITY_ENABLE=true` and `ROS_SECURITY_STRATEGY=Enforce` for DDS. To rule out accidental loss, every "not delivered" observation is confirmed by a repeated run that waits for discovery.
 
-### 5.5. Диагностика звена
+### 5.4. Oracles
 
-Для каждого расхождения проверяется, на каком звене оно возникло (RQ3): сравниваются сгенерированные артефакты с ожидаемыми по модели (ошибка перевода), решение модуля безопасности на этих артефактах вне ROS 2 (ошибка разбора или сопоставления) и поведение после перезапуска всех узлов (ошибка, зависящая от состояния). Сценарий затем минимизируется: удаляются события и правила, без которых расхождение сохраняется.
+* **O1, reference model.** For each event, the policy model (section 6) says whether the operation should succeed. A mismatch with what happened is a candidate bug.
+* **O2, differential.** The implementations are compared with each other. This catches the cases in which the model itself may be wrong, and it separates a shared translation error from an error in one implementation.
+* **O3, metamorphic.** Transformations that preserve the meaning of a policy must not change the decisions: consistent renaming of nodes and topics, splitting a profile in two, reordering lists, replacing a wildcard with an equivalent list, adding a rule for a topic that does not exist.
 
-## 6. Эталонная модель политики
+Crashes, hangs and sanitizer reports are recorded as a by-product but are not the goal.
 
-Модель это исполняемая спецификация на Python, которая по политике и состоянию отвечает, разрешена ли операция. Она собирается из трёх источников, и каждое правило модели ссылается на свой источник:
+### 5.5. Locating the faulty link
 
-1. смысл политики SROS 2: схема `policy.xsd`, документация `sros2` и проектные документы ROS 2 о безопасности;
-2. перевод для DDS: шаблон `permissions.xsl` и стандарт [OMG DDS-Security 1.2](https://www.omg.org/spec/DDS-SECURITY/1.2/Beta1) (порядок правил, сопоставление шаблонов, разделы, срок действия, поведение по умолчанию);
-3. перевод для Zenoh: `zenoh_security_tools` и документация ACL Zenoh (ключевые выражения, `default_permission`, направления потоков).
+For every discrepancy, three checks determine the link at which it arose (RQ3): the generated artifacts are compared with those that the model expects (a translation error), the decision of the security plugin on these artifacts is obtained outside ROS 2 (a parsing or matching error), and the behavior is observed after all nodes have been restarted (an error that depends on state). The scenario is then minimized: events and rules are removed as long as the discrepancy remains.
 
-Где источники противоречат друг другу или молчат, модель фиксирует **неоднозначность** с обоими вариантами, а не выбирает один. Расхождения на неоднозначностях учитываются отдельно: это вопрос к авторам спецификации и инструментов, а не ошибка реализации.
+## 6. Reference model of the policy
 
-Для событий с состоянием модель хранит, какую версию прав видит каждая сторона, и задаёт ожидаемое поведение двумя вариантами: «как требует безопасность» (отзыв действует сразу после выпуска новой политики) и «как обещает документация» (отзыв действует после перезапуска). Разница между ними сама по себе результат: она показывает, на что пользователь может рассчитывать.
+The model is an executable specification in Python that says, for a given policy and state, whether an operation is allowed. It is assembled from three sources, and every rule of the model refers to its source:
 
-## 7. Классы расхождений
+1. the meaning of the SROS 2 policy: the `policy.xsd` schema, the `sros2` documentation and the ROS 2 design documents on security;
+2. the translation for DDS: the `permissions.xsl` template and the [OMG DDS-Security 1.2](https://www.omg.org/spec/DDS-SECURITY/1.2) standard (order of rules, pattern matching, partitions, validity period, default behavior);
+3. the translation for Zenoh: `zenoh_security_tools` and the documentation of the Zenoh ACL (key expressions, `default_permission`, directions of flows).
 
-| Класс | Что происходит | Опасность |
+Where the sources contradict each other or are silent, the model records an **ambiguity** with both readings and does not pick one. Discrepancies on ambiguities are counted separately: they are a question for the authors of the specification and the tools, not an implementation error.
+
+For stateful events, the model keeps track of which version of the permissions each side sees, and it gives the expected behavior in two variants: "as security requires" (revocation takes effect as soon as the new policy is issued) and "as the documentation promises" (revocation takes effect after a restart). The difference between the two is a result in itself: it shows what a user can rely on.
+
+## 7. Discrepancy classes
+
+| Class | What happens | Severity |
 |---|---|---|
-| D1 | Избыточный доступ: модель запрещает, реализация пропускает сообщение | высокая |
-| D2 | Недостаточный доступ: модель разрешает, реализация блокирует | отказ в работе |
-| D3 | Утечка через обнаружение: обмен запрещён, но имя узла, темы или тип видны чужому узлу | средняя |
-| D4 | Устаревшие права: после выпуска новой политики или отзыва узел сохраняет старые права | высокая |
-| D5 | Срок действия: просроченные или ещё не действующие разрешения принимаются | высокая |
-| D6 | Различие шаблонов и имён: одно выражение в политике по-разному сопоставляется в разных реализациях | зависит от направления |
-| D7 | Обход точки проверки: сообщение проходит путём, на котором проверки нет | высокая |
+| D1 | Excess access: the model denies, the implementation lets the message through | high |
+| D2 | Insufficient access: the model allows, the implementation blocks | loss of availability |
+| D3 | Leak through discovery: the exchange is denied, but the name of the node or topic, or the type, is visible to a node that has no access | medium |
+| D4 | Stale permissions: after a new policy or a revocation, the node keeps its old permissions | high |
+| D5 | Validity period: expired or not yet valid permissions are accepted | high |
+| D6 | Difference in patterns and names: one expression in the policy is matched differently by different implementations | depends on the direction |
+| D7 | Bypass of the enforcement point: the message takes a path on which nothing is checked | high |
 
-Проверяемые гипотезы первого этапа (это предположения по исходному коду, а не подтверждённые ошибки):
+Initial hypotheses (these are assumptions from reading the source code, not confirmed bugs):
 
-* **H1.** Шаблон `*` в имени темы после перевода для DDS совпадает с вложенными именами (`fnmatch` без `FNM_PATHNAME`), а после перевода для Zenoh нет (класс D6).
-* **H2.** Одна и та же тема под `ALLOW` и `DENY` в разных профилях или списках даёт разный итог в зависимости от порядка правил после перевода.
-* **H3.** Повторное `~` в имени и имена с несколькими сегментами пространства имён переводятся в Zenoh иначе, чем в DDS.
-* **H4.** Поведение отзыва прав без перезапуска различается между Fast DDS, Cyclone DDS и Zenoh (класс D4, продолжение результатов CCS 2022 на трёх реализациях).
+* **H1.** After the translation for DDS, the wildcard `*` in a topic name matches nested names (`fnmatch` without `FNM_PATHNAME`); after the translation for Zenoh it does not (class D6).
+* **H2.** The same topic under `ALLOW` and `DENY` in different profiles or lists gives a different outcome depending on the order of the rules after translation.
+* **H3.** A repeated `~` in a name, and names with several namespace segments, are translated for Zenoh differently than for DDS.
+* **H4.** Revocation of permissions without a restart behaves differently in Fast DDS, Cyclone DDS and Zenoh (class D4, an extension of the CCS 2022 results to three implementations).
 
-## 8. План экспериментов и метрики
+## 8. Experiment plan and metrics
 
-**Объекты.** ROS 2 Jazzy (LTS до мая 2029) и Lyrical (LTS); `rmw_fastrtps_cpp`, `rmw_cyclonedds_cpp`, `rmw_zenoh_cpp` в версиях из бинарных пакетов выпуска. RTI Connext не включён из-за лицензии.
+**Subjects.** ROS 2 Jazzy (LTS until May 2029) and Lyrical (LTS); `rmw_fastrtps_cpp`, `rmw_cyclonedds_cpp` and `rmw_zenoh_cpp` in the versions of the binary packages of each release. RTI Connext is not included because of its license.
 
-**Базовые варианты.**
+**Baselines.**
 
-* **B0**: фиксированная политика «talker и listener» из учебника ROS 2 и одиночные события (так проверяют безопасность сейчас).
-* **B1**: случайные политики по грамматике, одиночные события, без состояния.
-* **B2**: полный метод без обратной связи по новизне наблюдений.
-* **B3**: полный метод (политики, последовательности с состоянием, три оракула, обратная связь).
+* **B0**: the fixed talker and listener policy from the ROS 2 tutorial and single events (this is how security is tested today).
+* **B1**: random policies from the grammar, single events, no state.
+* **B2**: the full method without feedback from the novelty of the observations.
+* **B3**: the full method (policies, stateful sequences, three oracles, feedback).
 
-**Метрики.**
+**Metrics.**
 
-* число различных классов расхождений (после минимизации и группировки по звену), отдельно D1, D4, D5 и D7;
-* время до первого расхождения каждого класса;
-* доля расхождений, найденных только на последовательностях длины 2 и больше (ответ на RQ2);
-* доля расхождений с верно указанным звеном (RQ3, проверяется вручную);
-* доля ложных тревог: расхождения, объяснимые потерей сообщения или неоднозначностью;
-* покрытие кода модулей контроля доступа (для отчёта, не как цель).
+* the number of distinct discrepancy classes (after minimization and grouping by link), with D1, D4, D5 and D7 reported separately;
+* the time to the first discrepancy of each class;
+* the share of discrepancies found only on sequences of length 2 or more (the answer to RQ2);
+* the share of discrepancies with a correctly identified link (RQ3, checked by hand);
+* the share of false alarms: discrepancies explained by the loss of a message or by an ambiguity;
+* code coverage of the access control plugins (for the report, not as a goal).
 
-Каждая конфигурация запускается не менее пяти раз с разными зёрнами; сравнение по критерию Манна — Уитни и размеру эффекта Варги — Делани, как рекомендуют работы о честной оценке фаззинга.
+Each configuration is run at least five times with different seeds. Configurations are compared with the Mann–Whitney test and the Vargha–Delaney effect size, as recommended by the work on sound evaluation of fuzzing (section 12).
 
-## 9. Архитектура прототипа
+## 9. Architecture of the prototype
+
+The files of the fuzzer:
 
 ```
 ros2-policy-fuzz/
-├── model/          эталонная модель политики и список неоднозначностей
-├── gen/            генераторы политик и последовательностей событий
-├── materialize/    вызовы sros2 и zenoh_security_tools, хранилища ключей
-├── probe/          универсальный узел-зонд на rclpy
-├── run/            исполнение сценария на трёх rmw, изоляция сети, повторы
-├── oracle/         O1, O2, O3, группировка и диагностика звена
-├── minimize/       минимизация сценариев
-├── corpus/         затравочные сценарии
-├── docker/         образ на основе ros:jazzy-ros-base
-└── docs/           отчёты по этапам
+├── rpf/
+│   ├── model.py            reference model of the policy and the list of ambiguities
+│   ├── scenario.py         scenario format, construction of the SROS 2 policy
+│   ├── execute.py          runs one scenario on one rmw: sros2, zenoh_security_tools, probes
+│   ├── probe.py            general-purpose probe node on rclpy
+│   ├── oracle.py           oracles O1 and O2
+│   ├── cli.py              runs a corpus on the three rmw, network isolation, report
+│   ├── stateful.py         stateful scenarios: format, execution, oracle
+│   ├── gen_stateful.py     generator of stateful scenarios by attacker role
+│   └── stateful_report.py  summary of the stateful runs
+├── corpus/                 hand-written scenarios with single events
+├── corpus_stateful/        hand-written stateful scenarios
+├── docker/                 image based on ros:<distribution>-ros-base
+├── scripts/                image build, generation of corpus/
+├── tests/                  unit tests
+└── docs/                   stage reports (in Russian)
 ```
 
-Сценарий хранится в JSON вместе с версиями пакетов и зерном, чтобы любое расхождение можно было воспроизвести одной командой.
+The metamorphic oracle O3, minimization and locating the faulty link are not implemented yet (stage 3 of the roadmap).
 
-## 10. Дорожная карта
+A scenario is one JSON file and can be rerun on its own. The generator gives the same scenarios for the same seed. The stage reports list the package versions behind the results.
 
-Как запустить (подробнее в отчёте этапа 1):
+## 10. Roadmap
+
+How to run it (more in the stage 1 report):
 
 ```bash
 scripts/build_image.sh
@@ -223,67 +233,66 @@ python3 -m rpf.cli run corpus/*.json --out results --jobs 3
 python3 -m rpf.cli report --out results
 ```
 
+* **Stage 1 (done, [report](docs/STAGE1.ru.md) in Russian).** Docker image with ROS 2 Jazzy and three rmw implementations; probe node; materializer; reference model for single events; hand-written corpus for hypotheses H1–H3; oracles O1 and O2; CI.
+* **Stage 2 (done, [report](docs/STAGE2.ru.md) in Russian).** Stateful sequences (restart, policy update, validity periods, old permission files) for topics and services; hypothesis H4; attacker roles and a scenario generator; runs on Kilted and Lyrical. Not built yet from the original plan: policy generation from the grammar, feedback from novelty, baselines B0–B2.
+* **Stage 3.** Metamorphic oracle O3, minimization, locating the faulty link; full run of the experiments on Jazzy and Lyrical.
+* **Stage 4.** Final report, disclosure of any findings, paper.
 
-* **Этап 1 (готов, [отчёт](docs/STAGE1.ru.md)).** Образ Docker с ROS 2 Jazzy и тремя rmw; узел-зонд; материализатор; эталонная модель для одиночных событий; ручной корпус из 20–30 сценариев на гипотезы H1–H3; оракулы O1 и O2; CI.
-* **Этап 2.** Последовательности с состоянием (перезапуск, обновление политики, сроки, старые файлы разрешений); гипотеза H4; генераторы и обратная связь по новизне; базовые B0–B2.
-* **Этап 3.** Метаморфный оракул O3, минимизация, диагностика звена; Lyrical; полный прогон экспериментов.
-* **Этап 4.** Отчёт, раскрытие найденного, статья.
+## 11. Security and responsible disclosure
 
-## 11. Безопасность и ответственное раскрытие
+Discrepancies of classes D1, D4, D5 and D7 can be vulnerabilities: a node with a valid certificate gets access that the policy did not give it. Therefore:
 
-Расхождения классов D1, D4, D5 и D7 могут быть уязвимостями: узел с действительным сертификатом получает доступ, которого политика ему не давала. Поэтому:
+* confirmed bugs are reported to the maintainers privately, under the security policy of the project concerned (eProsima Fast DDS, Eclipse Cyclone DDS, Eclipse Zenoh, ROS 2), before any details are published;
+* scenarios for such findings appear in the open repository only after a fix or after the disclosure period has ended;
+* all experiments run in an isolated network with test keystores; the prototype does not contact other people's robots or ROS 2 networks.
 
-* подтверждённые ошибки сообщаются мейнтейнерам закрыто, по политике безопасности соответствующего проекта (eProsima Fast DDS, Eclipse Cyclone DDS, Eclipse Zenoh, ROS 2), до любой публикации подробностей;
-* в открытом репозитории сценарии таких находок появляются только после исправления или по истечении срока раскрытия;
-* все эксперименты идут в изолированной сети с тестовыми хранилищами ключей; к чужим роботам и сетям ROS 2 прототип не обращается.
+## 12. Related work
 
-## 12. Связанные работы
-
-**Фаззинг ROS и роботов**
+**Fuzzing ROS and robots**
 
 * S. Kim, T. Kim. RoboFuzz: Fuzzing Robotic Systems over Robot Operating System (ROS) for Finding Correctness Bugs. ESEC/FSE 2022. [PDF](https://gts3.org/assets/papers/2022/kim:robofuzz.pdf)
-* K.-T. Xie, J.-J. Bai, Y.-H. Zou, Y.-P. Wang. ROZZ: Property-based Fuzzing for Robotic Programs in ROS. ICRA 2022. [Сайт](https://sites.google.com/view/rozz-fuzzing)
-* Multi-Dimensional and Message-Guided Fuzzing for Robotic Programs in Robot Operating System (ROFER). ASPLOS 2024. [DOI](https://dl.acm.org/doi/10.1145/3620665.3640425)
+* K.-T. Xie, J.-J. Bai, Y.-H. Zou, Y.-P. Wang. ROZZ: Property-based Fuzzing for Robotic Programs in ROS. ICRA 2022. [DOI](https://doi.org/10.1109/ICRA46639.2022.9811701)
+* J.-J. Bai, H.-X. Song, S.-M. Hu. Multi-Dimensional and Message-Guided Fuzzing for Robotic Programs in Robot Operating System (ROFER). ASPLOS 2024. [DOI](https://dl.acm.org/doi/10.1145/3620665.3640425)
 * Y. Shen, J. Liu, Y. Xu, H. Sun, M. Wang, N. Guan, H. Shi, Y. Jiang. Enhancing ROS System Fuzzing through Callback Tracing (R2D2). ISSTA 2024. [PDF](https://dl.acm.org/doi/pdf/10.1145/3650212.3652111)
-* M. Yang et al. A Survey of Fuzzing for ROS-Based Robotic Systems. Applied Sciences 16(14), 7250, 2026. [Статья](https://www.mdpi.com/2076-3417/16/14/7250)
+* M. Yang et al. A Survey of Fuzzing for ROS-Based Robotic Systems. Applied Sciences 16(14), 7250, 2026. [Article](https://www.mdpi.com/2076-3417/16/14/7250)
 * N. Chur et al. Before Autonomy Takes Control: Software Testing in Robotics. 2026. [arXiv:2602.02293](https://arxiv.org/abs/2602.02293)
 
-**DDS и безопасность ROS 2**
+**DDS and ROS 2 security**
 
-* D. Ryu et al. Differential Fuzzing for Data Distribution Service Programs with Dynamic Configuration (DDSFuzz). ASE 2024. [DOI](https://dl.acm.org/doi/10.1145/3691620.3695073), [код](https://github.com/SecThings/ddsfuzz)
+* D. Ryu et al. Differential Fuzzing for Data Distribution Service Programs with Dynamic Configuration (DDSFuzz). ASE 2024. [DOI](https://dl.acm.org/doi/10.1145/3691620.3695073), [code](https://github.com/SecThings/ddsfuzz)
 * Trend Micro. A Security Analysis of the Data Distribution Service (DDS) Protocol. 2022. [PDF](https://documents.trendmicro.com/assets/white_papers/wp-a-security-analysis-of-the-data-distribution-service-dds-protocol.pdf)
 * R. White, G. Caiazza, C. Jiang, X. Ou, Z. Yang, A. Cortesi, H. Christensen. Network Reconnaissance and Vulnerability Excavation of Secure DDS Systems. 2019. [arXiv:1908.05310](https://arxiv.org/abs/1908.05310)
 * G. Deng et al. On the (In)Security of Secure ROS2. ACM CCS 2022. [DOI](https://dl.acm.org/doi/10.1145/3548606.3560681)
-* V. Mayoral-Vilches. Offensive Robot Cybersecurity. Диссертация, 2025. [arXiv:2506.15343](https://arxiv.org/abs/2506.15343)
-* OMG. DDS Security, версия 1.2. [Спецификация](https://www.omg.org/spec/DDS-SECURITY/1.2/Beta1)
+* V. Mayoral-Vilches. Offensive Robot Cybersecurity. Thesis, 2025. [arXiv:2506.15343](https://arxiv.org/abs/2506.15343)
+* OMG. DDS Security, version 1.2. [Specification](https://www.omg.org/spec/DDS-SECURITY/1.2)
 * OMG DDS Interoperability Tests. [github.com/omg-dds/dds-rtps](https://github.com/omg-dds/dds-rtps)
-* Инструменты: [ros2/sros2](https://github.com/ros2/sros2), [ros2/rmw_zenoh](https://github.com/ros2/rmw_zenoh) (`zenoh_security_tools`)
+* Tools: [ros2/sros2](https://github.com/ros2/sros2), [ros2/rmw_zenoh](https://github.com/ros2/rmw_zenoh) (`zenoh_security_tools`)
 
-**Оценка фаззинга**
+**Evaluation of fuzzing**
 
 * G. Klees, A. Ruef, B. Cooper, S. Wei, M. Hicks. Evaluating Fuzz Testing. ACM CCS 2018.
 * M. Schloegel et al. SoK: Prudent Evaluation Practices for Fuzzing. IEEE S&P 2024.
 
-## 13. Глоссарий
+## 13. Glossary
 
-* **ROS 2**: программная платформа для роботов, в которой узлы обмениваются сообщениями через темы, сервисы и действия.
-* **rmw**: слой ROS 2, который подключает конкретный промежуточный слой (Fast DDS, Cyclone DDS, Zenoh).
-* **DDS**: стандарт OMG для обмена данными по модели «издатель — подписчик»; DDS-Security его расширение для аутентификации, контроля доступа и шифрования.
-* **SROS 2**: инструменты и соглашения безопасности ROS 2 (хранилище ключей, анклавы, политика).
-* **Анклав**: набор сертификата, ключа и файлов разрешений, с которым запускается узел.
-* **Политика доступа**: файл SROS 2 с правилами `ALLOW` и `DENY` для тем, сервисов и действий.
-* **governance.xml, permissions.xml**: подписанные файлы DDS-Security, задающие общие правила защиты домена и права конкретного участника.
-* **ACL Zenoh**: правила доступа к ключевым выражениям в конфигурации сессии или маршрутизатора Zenoh.
-* **Оракул**: способ решить, является ли наблюдаемое поведение ошибкой.
-* **Сценарий с состоянием**: политика вместе с последовательностью событий, результат которой зависит от предыдущих событий.
+* **ROS 2**: a software platform for robots in which nodes exchange messages through topics, services and actions.
+* **rmw**: the ROS 2 layer that connects a particular middleware (Fast DDS, Cyclone DDS, Zenoh).
+* **DDS**: the OMG standard for publish–subscribe data exchange; DDS-Security extends it with authentication, access control and encryption.
+* **SROS 2**: the security tools and conventions of ROS 2 (keystore, enclaves, policy).
+* **Enclave**: the certificate, key and permission files with which a node is started.
+* **Access control policy**: an SROS 2 file with `ALLOW` and `DENY` rules for topics, services and actions.
+* **governance.xml, permissions.xml**: signed DDS-Security files that set the general protection rules of a domain and the permissions of one participant.
+* **Zenoh ACL**: access rules for key expressions in the configuration of a Zenoh session or router.
+* **Oracle**: a way to decide whether an observed behavior is a bug.
+* **Stateful scenario**: a policy together with a sequence of events whose outcome depends on earlier events.
 
-## 14. Лицензия и цитирование
+## 14. License and citation
 
-Код и документация распространяются по лицензии MIT (см. [LICENSE](LICENSE)).
+The code and the documentation are released under the MIT license (see [LICENSE](LICENSE)).
 
-Если проект пригодится в вашей работе, ссылку на репозиторий можно оформить так:
+If the project is useful in your work, you can cite the repository like this:
 
 ```
-alexqzm. ros2-policy-fuzz: фаззинг соблюдения политики доступа SROS 2 в Fast DDS, Cyclone DDS и Zenoh. 2026.
+alexqzm. ros2-policy-fuzz: fuzzing the enforcement of SROS 2 access control policies in Fast DDS, Cyclone DDS and Zenoh. 2026.
 https://github.com/alexqzm/ros2-policy-fuzz
 ```
